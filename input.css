@@ -257,26 +257,47 @@
 .rank-recruit { border-color: rgba(40, 44, 62, 0.6); }
 
 /* ═══════════════════════════════════════════════════════════════════
-   SCROLL GALLERY
+   CAROUSEL
    ═══════════════════════════════════════════════════════════════════ */
 
-.scroll-gallery {
+.carousel-track {
   display: flex;
   gap: 1rem;
   overflow-x: auto;
-  scroll-snap-type: x mandatory;
+  scroll-snap-type: x proximity;
   -webkit-overflow-scrolling: touch;
   padding-bottom: 0.5rem;
+  scrollbar-width: none; /* Firefox */
 }
 
-.scroll-gallery > * {
+.carousel-track::-webkit-scrollbar {
+  display: none; /* Chrome / Safari */
+}
+
+.carousel-track > * {
   scroll-snap-align: start;
   flex-shrink: 0;
 }
 
-.scroll-gallery::-webkit-scrollbar { height: 4px; }
-.scroll-gallery::-webkit-scrollbar-track { background: transparent; }
-.scroll-gallery::-webkit-scrollbar-thumb { background: #282c3e; border-radius: 2px; }
+.carousel-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #282c3e;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  transition: background 0.2s, transform 0.2s;
+}
+
+.carousel-dot:hover {
+  background: #4a4e6a;
+}
+
+.carousel-dot-active {
+  background: rgba(245, 197, 66, 0.6);
+  transform: scale(1.3);
+}
 
 /* ═══════════════════════════════════════════════════════════════════
    LIGHTBOX
@@ -345,6 +366,104 @@
   break-inside: avoid;
   margin-bottom: 1rem;
 }
+
+/* ═══════════════════════════════════════════════════════════════════
+   CHIBI PARADE — infinite horizontal marquee
+   ═══════════════════════════════════════════════════════════════════ */
+
+@keyframes chibi-scroll {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(-50%); }
+}
+
+.chibi-parade {
+  overflow: hidden;
+  /* Fade edges to transparent so it bleeds seamlessly into the dark bg */
+  mask-image: linear-gradient(to right, transparent 0%, black 6%, black 94%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, black 6%, black 94%, transparent 100%);
+}
+
+.chibi-track {
+  display: flex;
+  width: max-content;
+  animation: chibi-scroll 100s linear infinite;
+}
+
+/* Pause on hover so users can inspect individual characters */
+.chibi-track:hover {
+  animation-play-state: paused;
+}
+
+.chibi-strip {
+  height: 120px;
+  width: auto;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+@media (min-width: 640px) {
+  .chibi-strip { height: 150px; }
+}
+
+@media (min-width: 1024px) {
+  .chibi-strip { height: 180px; }
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   LAZY IMAGE
+   ═══════════════════════════════════════════════════════════════════ */
+
+@keyframes lazy-shimmer {
+  0% { background-position: -200px 0; }
+  100% { background-position: 200px 0; }
+}
+
+.lazy-image-placeholder {
+  background: linear-gradient(90deg, #1a1d2a 0%, #282c3e 50%, #1a1d2a 100%);
+  background-size: 400px 100%;
+  animation: lazy-shimmer 1.8s ease-in-out infinite;
+}
+
+.lazy-image-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: 'Silkscreen', monospace;
+  font-size: 1.25rem;
+  color: rgba(226, 224, 216, 0.7);
+  letter-spacing: 0.05em;
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   GALLERY NAV ARROWS
+   ═══════════════════════════════════════════════════════════════════ */
+
+.gallery-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 20;
+  width: 36px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: rgba(26, 29, 42, 0.85);
+  border: 1px solid rgba(40, 44, 62, 0.6);
+  color: #e2e0d8;
+  cursor: pointer;
+  transition: opacity 0.25s ease, background 0.2s, border-color 0.2s;
+}
+
+.gallery-nav:hover {
+  background: rgba(35, 39, 56, 0.95);
+  border-color: rgba(245, 197, 66, 0.3);
+}
+
+.gallery-nav-left { left: 0; }
+.gallery-nav-right { right: 0; }
 
 /* ═══════════════════════════════════════════════════════════════════
    REDUCED MOTION

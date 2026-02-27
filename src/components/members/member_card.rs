@@ -2,12 +2,14 @@ use leptos::prelude::*;
 
 use crate::api::types::MemberEntry;
 use crate::app::{OfficerResource, SelectedMember};
+use crate::components::ui::lazy_image::LazyImage;
 use crate::utils::format::{format_date_short, format_xp};
 
-fn crafatar_url(uuid: &str) -> String {
+fn head_url(uuid: &str, size: u32) -> String {
     format!(
-        "https://crafatar.com/renders/head/{}?scale=4&overlay",
-        uuid.replace('-', "")
+        "https://mc-heads.net/head/{}/{}",
+        uuid.replace('-', ""),
+        size
     )
 }
 
@@ -19,6 +21,17 @@ fn rank_color_class(rank: &str) -> &'static str {
         "captain" => "rank-captain",
         "recruiter" => "rank-recruiter",
         _ => "rank-recruit",
+    }
+}
+
+fn rank_fallback_bg(rank: &str) -> &'static str {
+    match rank {
+        "owner" => "bg-gold-dark/40",
+        "chief" => "bg-enchant/30",
+        "strategist" => "bg-diamond/30",
+        "captain" => "bg-lapis/30",
+        "recruiter" => "bg-emerald/30",
+        _ => "bg-border-subtle",
     }
 }
 
@@ -53,7 +66,8 @@ pub fn MemberCard(
     let joined = member.joined.clone();
     let raids_total = member.guild_raids.as_ref().map(|r| r.total).unwrap_or(0);
 
-    let head_url = crafatar_url(&uuid);
+    let head_size_px = if large { 80 } else { 56 };
+    let head_url = head_url(&uuid, head_size_px);
     let alt_text = format!("{uname_display}'s head");
     let xp_str = format_xp(contributed);
     let raids_str = raids_total.to_string();
@@ -79,6 +93,7 @@ pub fn MemberCard(
 
     let rank_class = rank_color_class(rank);
     let badge_class = rank_badge_color(rank);
+    let fallback_bg = rank_fallback_bg(rank);
 
     view! {
         <div
@@ -91,12 +106,12 @@ pub fn MemberCard(
                 <div class="absolute top-2 right-2 w-2.5 h-2.5 rounded-full bg-emerald status-pulse" title="Online" />
             })}
 
-            <img
+            <LazyImage
                 src=head_url
                 alt=alt_text
-                class=format!("{head_size} rounded-sm drop-shadow-[0_2px_8px_rgba(0,0,0,0.4)]")
-                loading="lazy"
-                style="image-rendering: pixelated;"
+                size_class=head_size
+                fallback_initial=uname_display.clone()
+                fallback_bg=fallback_bg
             />
 
             <span class="font-display text-sm text-text-primary tracking-wide text-center truncate w-full">

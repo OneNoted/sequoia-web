@@ -2,6 +2,7 @@ use leptos::prelude::*;
 use std::collections::HashMap;
 
 use crate::api::types::MemberEntry;
+use crate::components::ui::scroll_gallery::ScrollGallery;
 use super::member_card::MemberCard;
 
 fn rank_accent_color(rank: &str) -> &'static str {
@@ -36,6 +37,8 @@ pub fn TierSection(
     let is_owner = rank == "owner";
     let accent = rank_accent_color(rank);
     let display = rank_display(rank);
+    let count = sorted.len();
+    let use_carousel = count > 6;
 
     view! {
         <div class="mb-10">
@@ -44,25 +47,44 @@ pub fn TierSection(
                     "h-px flex-1 bg-gradient-to-r from-transparent {} to-transparent", accent
                 ) />
                 <h3 class="font-display text-sm tracking-widest uppercase text-text-secondary">
-                    {display}
+                    {format!("{display} ({count})")}
                 </h3>
                 <div class=format!(
                     "h-px flex-1 bg-gradient-to-l from-transparent {} to-transparent", accent
                 ) />
             </div>
 
-            <div class="flex flex-wrap gap-4 justify-center">
-                {sorted.into_iter().map(|(username, member)| {
-                    view! {
-                        <MemberCard
-                            username=username
-                            member=member
-                            rank=rank
-                            large=is_owner
-                        />
-                    }
-                }).collect::<Vec<_>>()}
-            </div>
+            {if use_carousel {
+                view! {
+                    <ScrollGallery>
+                        {sorted.into_iter().map(|(username, member)| {
+                            view! {
+                                <MemberCard
+                                    username=username
+                                    member=member
+                                    rank=rank
+                                    large=is_owner
+                                />
+                            }
+                        }).collect::<Vec<_>>()}
+                    </ScrollGallery>
+                }.into_any()
+            } else {
+                view! {
+                    <div class="flex flex-wrap gap-4 justify-center">
+                        {sorted.into_iter().map(|(username, member)| {
+                            view! {
+                                <MemberCard
+                                    username=username
+                                    member=member
+                                    rank=rank
+                                    large=is_owner
+                                />
+                            }
+                        }).collect::<Vec<_>>()}
+                    </div>
+                }.into_any()
+            }}
         </div>
     }
 }

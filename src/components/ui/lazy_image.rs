@@ -1,0 +1,110 @@
+use leptos::prelude::*;
+use wasm_bindgen::closure::Closure;
+use wasm_bindgen::JsCast;
+
+#[derive(Clone, Copy, PartialEq)]
+enum LazyState {
+    Pending,
+    Loading,
+    Loaded,
+    Error,
+}
+
+#[component]
+pub fn LazyImage(
+    src: String,
+    alt: String,
+    #[prop(default = "w-14 h-14")] size_class: &'static str,
+    #[prop(default = String::new())] fallback_initial: String,
+    #[prop(default = "bg-border-subtle")] fallback_bg: &'static str,
+) -> impl IntoView {
+    let state = RwSignal::new(LazyState::Pending);
+    let wrapper_ref = NodeRef::<leptos::html::Div>::new();
+    let src_clone = src.clone();
+
+    // Set up IntersectionObserver to trigger loading when near viewport
+    Effect::new(move |_| {
+        let Some(el) = wrapper_ref.get() else { return };
+        let el: web_sys::Element = (*el).clone().into();
+
+        let state_sig = state;
+        let callback = Closure::<dyn Fn(js_sys::Array, web_sys::IntersectionObserver)>::new(
+            move |entries: js_sys::Array, observer: web_sys::IntersectionObserver| {
+                for entry in entries.iter() {
+                    if let Ok(entry) = entry.dyn_into::<web_sys::IntersectionObserverEntry>() {
+                        if entry.is_intersecting() {
+                            state_sig.set(LazyState::Loading);
+                            observer.disconnect();
+                        }
+                    }
+                }
+            },
+        );
+
+        let opts = web_sys::IntersectionObserverInit::new();
+        opts.set_root_margin("200px");
+        opts.set_threshold(&wasm_bindgen::JsValue::from_f64(0.0));
+
+        if let Ok(observer) =
+            web_sys::IntersectionObserver::new_with_options(callback.as_ref().unchecked_ref(), &opts)
+        {
+            observer.observe(&el);
+        }
+
+        callback.forget();
+    });
+
+    let initial = if fallback_initial.is_empty() {
+        "?".to_string()
+    } else {
+        fallback_initial
+            .chars()
+            .next()
+            .unwrap_or('?')
+            .to_uppercase()
+            .to_string()
+    };
+
+    view! {
+        <div node_ref=wrapper_ref class=format!("{size_class} relative flex-shrink-0")>
+            {move || {
+                let current = state.get();
+                match current {
+                    LazyState::Pending => view! {
+                        <div class=format!("lazy-image-placeholder {size_class} rounded-sm") />
+                    }.into_any(),
+                    LazyState::Loading | LazyState::Loaded => {
+                        let src = src_clone.clone();
+                        let alt_text = alt.clone();
+                        let on_load = move |_| state.set(LazyState::Loaded);
+                        let on_error = move |_| state.set(LazyState::Error);
+                        let opacity = if current == LazyState::Loaded { "opacity-100" } else { "opacity-0" };
+                        view! {
+                            <div class="relative">
+                                {(current == LazyState::Loading).then(|| view! {
+                                    <div class=format!("lazy-image-placeholder {size_class} rounded-sm absolute inset-0") />
+                                })}
+                                <img
+                                    src=src
+                                    alt=alt_text
+                                    class=format!("{size_class} rounded-sm drop-shadow-[0_2px_8px_rgba(0,0,0,0.4)] transition-opacity duration-300 {opacity}")
+                                    style="image-rendering: pixelated;"
+                                    on:load=on_load
+                                    on:error=on_error
+                                />
+                            </div>
+                        }.into_any()
+                    }
+                    LazyState::Error => {
+                        let ch = initial.clone();
+                        view! {
+                            <div class=format!("lazy-image-fallback {size_class} rounded-sm {fallback_bg}")>
+                                <span>{ch}</span>
+                            </div>
+                        }.into_any()
+                    }
+                }
+            }}
+        </div>
+    }
+}

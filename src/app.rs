@@ -2,6 +2,7 @@ use leptos::prelude::*;
 
 use crate::api::types::GuildData;
 use crate::api::wynncraft::fetch_guild;
+use crate::components::chibi_parade::ChibiParade;
 use crate::components::footer::Footer;
 use crate::components::gallery::Gallery;
 use crate::components::hero::Hero;
@@ -56,6 +57,7 @@ pub fn App() -> impl IntoView {
             <Hero />
             <Services />
             <Stats />
+            <ChibiParade />
             <MembersSection />
             <Gallery />
             <Recruitment />
