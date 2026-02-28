@@ -27,178 +27,46 @@ fn rarity_class(rarity: &str) -> &'static str {
     }
 }
 
-/// Resolve item icon path from item data using icon.value.name.
+/// Resolve item icon URL from item data.
+///
+/// Uses Wynncraft's official CDN for weapons/accessories/legacy items,
+/// local textures for armor, and mc-heads.net for skin-format items.
 fn resolve_icon(data: &serde_json::Value) -> Option<String> {
     let icon = data.get("icon")?;
-    let format = icon.get("format").and_then(|v| v.as_str())?;
-    // Only "attribute" format items have mappable textures
-    if format != "attribute" {
+    if !icon.is_object() {
         return None;
     }
-    let value = icon.get("value")?;
-    let name = value.get("name").and_then(|v| v.as_str())?;
+    let format = icon.get("format").and_then(|v| v.as_str())?;
 
-    // name format: "{slot}.{variant}" e.g. "bow.air3", "chestplate.diamond", "ring.multi2"
-    let (slot, variant) = name.split_once('.')?;
-    let item_type = data.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    match format {
+        "attribute" => {
+            let value = icon.get("value")?;
+            let name = value.get("name").and_then(|v| v.as_str())?;
+            let item_type = data.get("type").and_then(|v| v.as_str()).unwrap_or("");
 
-    match item_type.to_lowercase().as_str() {
-        "weapon" => resolve_weapon_icon(slot, variant),
-        "armour" => {
-            // e.g. "chestplate.diamond" → "/images/wynn/armor/chestplate/diamond_chestplate.png"
-            let slot_lower = slot.to_lowercase();
-            Some(format!("/images/wynn/armor/{slot_lower}/{variant}_{slot_lower}.png"))
+            if item_type.eq_ignore_ascii_case("armour") {
+                // Armor uses local textures: "chestplate.diamond" → "/images/wynn/armor/chestplate/diamond_chestplate.png"
+                let (slot, material) = name.split_once('.')?;
+                let slot_lower = slot.to_lowercase();
+                Some(format!("/images/wynn/armor/{slot_lower}/{material}_{slot_lower}.png"))
+            } else {
+                // Weapons, accessories, etc. use Wynncraft CDN pre-rendered model images
+                Some(format!("https://cdn.wynncraft.com/nextgen/itemguide/3.3/{name}.webp"))
+            }
         }
-        "accessory" => resolve_accessory_icon(slot, variant),
+        "legacy" => {
+            // Legacy format: value is a string like "441:0" → CDN path "441_0.webp"
+            let value = icon.get("value").and_then(|v| v.as_str())?;
+            let cdn_name = value.replace(':', "_");
+            Some(format!("https://cdn.wynncraft.com/nextgen/itemguide/3.3/{cdn_name}.webp"))
+        }
+        "skin" => {
+            // Skin format: value is a texture hash → mc-heads.net renders the head
+            let hash = icon.get("value").and_then(|v| v.as_str())?;
+            Some(format!("https://mc-heads.net/head/{hash}"))
+        }
         _ => None,
     }
-}
-
-fn resolve_weapon_icon(slot: &str, variant: &str) -> Option<String> {
-    let class_dir = match slot.to_lowercase().as_str() {
-        "bow" => "archer",
-        "wand" => "mage",
-        "dagger" => "assassin",
-        "spear" => "warrior",
-        "relik" => "shaman",
-        _ => return None,
-    };
-
-    let texture = resolve_weapon_texture(class_dir, variant)?;
-    Some(format!("/images/wynn/weapon/{class_dir}/{texture}.png"))
-}
-
-fn resolve_weapon_texture(class: &str, variant: &str) -> Option<&'static str> {
-    // Handle basic variants
-    match variant {
-        "basicWood" => return Some(match class {
-            "warrior" => "basic_wood_gold",
-            _ => "basic_wooden",
-        }),
-        "basicGold" => return Some(match class {
-            "warrior" => "basic_wood_gold",
-            "shaman" => "basic_gold_0",
-            _ => "basic_gold",
-        }),
-        _ => {}
-    }
-
-    // Parse element and tier: "air3" → ("air", 3)
-    let (element, tier) = parse_element_tier(variant)?;
-
-    // Per-class texture mapping
-    match (class, element, tier) {
-        // Archer (bow) — mostly single texture per element
-        ("archer", "air", _) => Some("air_tier_all_0"),
-        ("archer", "earth", 1) => Some("earth_tier_a"),
-        ("archer", "earth", 2) => Some("earth_tier_b"),
-        ("archer", "earth", _) => Some("earth_tier_all_0"),
-        ("archer", "fire", _) => Some("fire_tier_all"),
-        ("archer", "multi", _) => Some("multi_tier_all"),
-        ("archer", "thunder", _) => Some("thunder_bow_all"),
-        ("archer", "water", _) => Some("water_tier_all"),
-
-        // Assassin (dagger) — mixed
-        ("assassin", "air", _) => Some("air_tier_all_0"),
-        ("assassin", "earth", 1) => Some("earth_tier_a"),
-        ("assassin", "earth", 2) => Some("earth_tier_b"),
-        ("assassin", "earth", _) => Some("earth_tier_c"),
-        ("assassin", "fire", 2) => Some("fire_tier_a"),
-        ("assassin", "fire", _) => Some("fire_tier_b_c"),
-        ("assassin", "multi", 1) => Some("multi_tier_all_0"),
-        ("assassin", "multi", _) => Some("multi_tier_all_1"),
-        ("assassin", "thunder", 1) => Some("thunder_tier_a"),
-        ("assassin", "thunder", 2) => Some("thunder_tier_b"),
-        ("assassin", "thunder", _) => Some("thunder_tier_c"),
-        ("assassin", "water", _) => Some("water_tier_all"),
-
-        // Mage (wand) — a/b/c per element
-        ("mage", "air", 1) => Some("air_tier_a"),
-        ("mage", "air", 2) => Some("air_tier_b"),
-        ("mage", "air", _) => Some("air_tier_c"),
-        ("mage", "earth", 1) => Some("earth_tier_a"),
-        ("mage", "earth", 2) => Some("earth_tier_b"),
-        ("mage", "earth", _) => Some("earth_tier_c_0"),
-        ("mage", "fire", 1) => Some("fire_tier_a"),
-        ("mage", "fire", 2) => Some("fire_tier_b"),
-        ("mage", "fire", _) => Some("fire_tier_c"),
-        ("mage", "multi", 1) => Some("multi_tier_a_b"),
-        ("mage", "multi", _) => Some("multi_tier_c"),
-        ("mage", "thunder", 1 | 2) => Some("thunder_tier_a_b"),
-        ("mage", "thunder", _) => Some("thunder_tier_c_0"),
-        ("mage", "water", 1 | 2) => Some("water_tier_a_b"),
-        ("mage", "water", _) => Some("water_tier_c"),
-
-        // Warrior (spear)
-        ("warrior", "air", 1) => Some("air_tier_a"),
-        ("warrior", "air", 2) => Some("air_tier_b"),
-        ("warrior", "air", _) => Some("air_tier_all_0"),
-        ("warrior", "earth", 1) => Some("earth_tier_a_0"),
-        ("warrior", "earth", 2) => Some("earth_tier_b_0"),
-        ("warrior", "earth", _) => Some("earth_tier_c_0"),
-        ("warrior", "fire", 2) => Some("fire_tier_a"),
-        ("warrior", "fire", _) => Some("fire_tier_b_c"),
-        ("warrior", "multi", _) => Some("multi_tier_all"),
-        ("warrior", "thunder", _) => Some("thunder_tier_all"),
-        ("warrior", "water", _) => Some("water_tier_all"),
-
-        // Shaman (relik)
-        ("shaman", "air", 1) => Some("air_tier_a_0"),
-        ("shaman", "air", 2) => Some("air_tier_b_0"),
-        ("shaman", "air", _) => Some("air_tier_c"),
-        ("shaman", "earth", 1) => Some("earth_tier_a"),
-        ("shaman", "earth", 2) => Some("earth_tier_b"),
-        ("shaman", "earth", _) => Some("earth_tier_c"),
-        ("shaman", "fire", 1) => Some("fire_tier_a"),
-        ("shaman", "fire", 2) => Some("fire_tier_b"),
-        ("shaman", "fire", _) => Some("fire_tier_c"),
-        ("shaman", "multi", 1) => Some("multi_tier_a_0"),
-        ("shaman", "multi", 2) => Some("multi_tier_b"),
-        ("shaman", "multi", _) => Some("multi_tier_c"),
-        ("shaman", "thunder", 1) => Some("thunder_tier_a"),
-        ("shaman", "thunder", 2) => Some("thunder_tier_b_0"),
-        ("shaman", "thunder", _) => Some("thunder_tier_c"),
-        ("shaman", "water", 1) => Some("water_tier_a"),
-        ("shaman", "water", 2) => Some("water_tier_b"),
-        ("shaman", "water", _) => Some("water_tier_c"),
-
-        _ => None,
-    }
-}
-
-fn parse_element_tier(variant: &str) -> Option<(&str, u8)> {
-    // "air3" → ("air", 3), "thunder1" → ("thunder", 1)
-    let elements = ["thunder", "earth", "water", "multi", "fire", "air"];
-    for elem in elements {
-        if let Some(rest) = variant.strip_prefix(elem) {
-            let tier = rest.parse::<u8>().ok()?;
-            return Some((elem, tier));
-        }
-    }
-    None
-}
-
-fn resolve_accessory_icon(slot: &str, variant: &str) -> Option<String> {
-    let slot_lower = slot.to_lowercase();
-
-    // Map "basic*" variants to texture names
-    let texture_variant = match variant {
-        "basicIron" => "base",
-        "basicGold" => match slot_lower.as_str() {
-            "bracelet" => "shackle",
-            "necklace" => "silver",
-            "ring" => "thick",
-            _ => "base",
-        },
-        "basicPearl" => "pearl",
-        "basicCross" => "cross",
-        "basicWedding" => "wedding",
-        "basicGem" => "purity",
-        // Element variants (air1, earth2, etc.) map directly
-        _ => variant,
-    };
-
-    Some(format!("/images/wynn/accessory/{slot_lower}_{texture_variant}.png"))
 }
 
 fn format_stat_range(data: &serde_json::Value, key: &str) -> Option<String> {
@@ -234,15 +102,17 @@ pub fn ItemCard(item: WynnItemSummary) -> impl IntoView {
             <div class="p-3 flex items-center gap-3">
                 // Icon
                 {icon_path.clone().map(|path| {
+                    // Local textures (armor) are 16x16 pixel art and need pixelated rendering
+                    let is_local = path.starts_with('/');
+                    let img_style = if is_local { "image-rendering: pixelated" } else { "" };
                     view! {
                         <img
                             src=path
                             alt=""
-                            class="w-8 h-8 flex-shrink-0"
-                            style="image-rendering: pixelated"
+                            class="w-8 h-8 flex-shrink-0 object-contain"
+                            style=img_style
                             loading="lazy"
                             on:error=|ev| {
-                                // Hide broken images gracefully
                                 if let Some(target) = ev.target() {
                                     use wasm_bindgen::JsCast;
                                     if let Ok(el) = target.dyn_into::<web_sys::HtmlElement>() {
