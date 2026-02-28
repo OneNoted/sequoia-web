@@ -1,0 +1,20 @@
+[build]
+target = "index.html"
+dist = "dist"
+
+[tools]
+tailwindcss = "4.2.0"
+
+[serve]
+addresses = ["0.0.0.0"]
+
+[watch]
+watch = ["src", "index.html", "input.css", "officers.toml"]
+
+[[proxy]]
+backend = "https://api.wynncraft.com/v3/"
+rewrite = "/wynn/v3/"
+
+[[proxy]]
+backend = "http://127.0.0.1:3000/api/"
+rewrite = "/api/"

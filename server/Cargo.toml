@@ -1,0 +1,21 @@
+[package]
+name = "sequoia-home-server"
+edition.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "sequoia-home-server"
+path = "src/main.rs"
+
+[dependencies]
+sequoia-home-shared = { path = "../shared" }
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+sqlx = { version = "0.8", features = ["runtime-tokio", "postgres", "json", "chrono"] }
+reqwest = { version = "0.12", features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tower-http = { version = "0.6", features = ["fs", "cors"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+chrono = { version = "0.4", features = ["serde"] }
