@@ -7,6 +7,7 @@ tailwindcss = "4.2.0"
 
 [serve]
 addresses = ["0.0.0.0"]
+port = 5000
 
 [watch]
 watch = ["src", "index.html", "input.css", "officers.toml"]
