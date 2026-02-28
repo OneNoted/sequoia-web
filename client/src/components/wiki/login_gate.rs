@@ -4,6 +4,28 @@ use crate::api::auth::login_url;
 
 #[component]
 pub fn LoginGate() -> impl IntoView {
+    let dev_logging_in = RwSignal::new(false);
+
+    let on_dev_login = move |_| {
+        dev_logging_in.set(true);
+        leptos::task::spawn_local(async move {
+            let resp = gloo_net::http::Request::post("/api/auth/dev-login")
+                .send()
+                .await;
+            match resp {
+                Ok(r) if r.ok() => {
+                    // Cookie is set — reload to pick up the session
+                    if let Some(w) = web_sys::window() {
+                        let _ = w.location().set_href("/wiki");
+                    }
+                }
+                _ => {
+                    dev_logging_in.set(false);
+                }
+            }
+        });
+    };
+
     view! {
         <div class="flex items-center justify-center min-h-[80vh] px-4">
             <div class="login-gate-card relative bg-surface rounded-lg border border-gold/20 p-8 sm:p-10 max-w-sm w-full text-center animate-scale-in">
@@ -39,14 +61,14 @@ pub fn LoginGate() -> impl IntoView {
                             "Login with Discord"
                         </a>
 
-                        // Dev login — only works when server has no OAuth configured
-                        <a
-                            href="/api/auth/dev-login"
-                            rel="external"
-                            class="inline-flex items-center justify-center gap-2 px-5 py-2 rounded-lg font-display text-xs tracking-wide text-text-dim border border-border-subtle hover:text-text-secondary hover:border-border-accent transition-colors"
+                        // Dev login — uses fetch so Trunk proxy handles it
+                        <button
+                            class="inline-flex items-center justify-center gap-2 px-5 py-2 rounded-lg font-display text-xs tracking-wide text-text-dim border border-border-subtle hover:text-text-secondary hover:border-border-accent transition-colors disabled:opacity-50"
+                            disabled=move || dev_logging_in.get()
+                            on:click=on_dev_login
                         >
-                            "Dev Login (no OAuth)"
-                        </a>
+                            {move || if dev_logging_in.get() { "Logging in..." } else { "Dev Login (no OAuth)" }}
+                        </button>
                     </div>
                 </div>
             </div>
