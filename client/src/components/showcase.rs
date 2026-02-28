@@ -10,7 +10,7 @@ use crate::components::gallery::GALLERY_IMAGES;
 use crate::components::ui::lightbox::Lightbox;
 
 const N: usize = 14;
-const RUNWAY_FACTOR: f64 = 4.5;
+const RUNWAY_FACTOR: f64 = 3.0;
 const FADE_RANGE: f64 = 0.10;
 
 struct FrameLayout {
