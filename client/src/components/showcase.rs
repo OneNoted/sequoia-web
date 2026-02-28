@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::rc::Rc;
 
 use leptos::prelude::*;
@@ -8,180 +9,383 @@ use crate::app::LightboxIndex;
 use crate::components::gallery::GALLERY_IMAGES;
 use crate::components::ui::lightbox::Lightbox;
 
-/// Inline style for scroll-driven parallax.
-/// `progress` ∈ [-1.5, 1.5] where 0 = centered in viewport.
-/// `strength` is max displacement in vw; sign controls drift direction.
-fn scroll_style(progress: f64, strength: f64) -> String {
-    let tx = progress * strength;
-    let opacity = (1.3 - progress.abs()).clamp(0.0, 1.0);
-    let scale = 1.0 - progress.abs() * 0.04;
-    format!(
-        "transform:translateX({tx:.2}vw) scale({scale:.3});opacity:{opacity:.2};will-change:transform,opacity"
-    )
+const N: usize = 14;
+const RUNWAY_FACTOR: f64 = 4.5;
+const FADE_RANGE: f64 = 0.10;
+
+struct FrameLayout {
+    x_pct: f64,
+    y_pct: f64,
+    w: &'static str,
+    h: &'static str,
+    appear_at: f64,
+    from_x: f64,
+    from_y: f64,
+    drift_x: f64,
+    drift_y: f64,
+    z: i32,
 }
+
+static LAYOUTS: [FrameLayout; N] = [
+    // 0: Fruma Banner — large hero, left side, enters from left
+    FrameLayout {
+        x_pct: 3.0,
+        y_pct: 8.0,
+        w: "clamp(280px, 38vw, 560px)",
+        h: "clamp(220px, 32vh, 440px)",
+        appear_at: 0.0,
+        from_x: -120.0,
+        from_y: 0.0,
+        drift_x: 0.8,
+        drift_y: -0.3,
+        z: 2,
+    },
+    // 1: Nol Banner — medium, top-right, enters from right
+    FrameLayout {
+        x_pct: 58.0,
+        y_pct: 3.0,
+        w: "clamp(200px, 28vw, 400px)",
+        h: "clamp(160px, 24vh, 340px)",
+        appear_at: 0.06,
+        from_x: 100.0,
+        from_y: -30.0,
+        drift_x: -0.5,
+        drift_y: 0.4,
+        z: 3,
+    },
+    // 2: NoL Chibi Rush — small, center-bottom, enters from below
+    FrameLayout {
+        x_pct: 33.0,
+        y_pct: 58.0,
+        w: "clamp(150px, 20vw, 260px)",
+        h: "clamp(120px, 17vh, 220px)",
+        appear_at: 0.12,
+        from_x: 0.0,
+        from_y: 80.0,
+        drift_x: 0.3,
+        drift_y: -0.6,
+        z: 1,
+    },
+    // 3: Spirits Propaganda — medium, right, enters from right
+    FrameLayout {
+        x_pct: 66.0,
+        y_pct: 42.0,
+        w: "clamp(200px, 26vw, 380px)",
+        h: "clamp(170px, 24vh, 330px)",
+        appear_at: 0.18,
+        from_x: 90.0,
+        from_y: 20.0,
+        drift_x: -0.7,
+        drift_y: -0.2,
+        z: 4,
+    },
+    // 4: Cozy Aspec — small, bottom-left, enters from left
+    FrameLayout {
+        x_pct: 5.0,
+        y_pct: 62.0,
+        w: "clamp(150px, 18vw, 250px)",
+        h: "clamp(130px, 18vh, 230px)",
+        appear_at: 0.24,
+        from_x: -80.0,
+        from_y: 20.0,
+        drift_x: 0.5,
+        drift_y: -0.4,
+        z: 2,
+    },
+    // 5: Nolers II — large, center, enters from above
+    FrameLayout {
+        x_pct: 28.0,
+        y_pct: 22.0,
+        w: "clamp(260px, 35vw, 520px)",
+        h: "clamp(200px, 30vh, 420px)",
+        appear_at: 0.30,
+        from_x: 15.0,
+        from_y: -100.0,
+        drift_x: -0.3,
+        drift_y: 0.5,
+        z: 5,
+    },
+    // 6: Nolers III — small, far right, enters from right
+    FrameLayout {
+        x_pct: 78.0,
+        y_pct: 14.0,
+        w: "clamp(140px, 18vw, 240px)",
+        h: "clamp(120px, 16vh, 210px)",
+        appear_at: 0.36,
+        from_x: 70.0,
+        from_y: -25.0,
+        drift_x: -0.6,
+        drift_y: 0.3,
+        z: 3,
+    },
+    // 7: TCC Gloating — medium-large, left, enters from left
+    FrameLayout {
+        x_pct: 2.0,
+        y_pct: 34.0,
+        w: "clamp(230px, 30vw, 440px)",
+        h: "clamp(190px, 28vh, 380px)",
+        appear_at: 0.42,
+        from_x: -110.0,
+        from_y: 0.0,
+        drift_x: 0.6,
+        drift_y: 0.2,
+        z: 6,
+    },
+    // 8: Anni March — small, bottom-right, enters from below
+    FrameLayout {
+        x_pct: 54.0,
+        y_pct: 68.0,
+        w: "clamp(150px, 19vw, 260px)",
+        h: "clamp(120px, 17vh, 220px)",
+        appear_at: 0.48,
+        from_x: 0.0,
+        from_y: 90.0,
+        drift_x: 0.2,
+        drift_y: -0.7,
+        z: 4,
+    },
+    // 9: Anni April — medium, top-center, enters from above
+    FrameLayout {
+        x_pct: 44.0,
+        y_pct: 1.0,
+        w: "clamp(190px, 25vw, 360px)",
+        h: "clamp(160px, 22vh, 300px)",
+        appear_at: 0.54,
+        from_x: -20.0,
+        from_y: -80.0,
+        drift_x: 0.4,
+        drift_y: 0.6,
+        z: 5,
+    },
+    // 10: Anni June — small, right edge, enters from right
+    FrameLayout {
+        x_pct: 80.0,
+        y_pct: 52.0,
+        w: "clamp(140px, 17vw, 240px)",
+        h: "clamp(120px, 16vh, 210px)",
+        appear_at: 0.60,
+        from_x: 60.0,
+        from_y: 30.0,
+        drift_x: -0.5,
+        drift_y: -0.3,
+        z: 3,
+    },
+    // 11: Anni July — medium, mid-left, enters from left
+    FrameLayout {
+        x_pct: 14.0,
+        y_pct: 48.0,
+        w: "clamp(200px, 24vw, 360px)",
+        h: "clamp(160px, 22vh, 300px)",
+        appear_at: 0.66,
+        from_x: -90.0,
+        from_y: -15.0,
+        drift_x: 0.7,
+        drift_y: 0.4,
+        z: 7,
+    },
+    // 12: Anni October — small, bottom-center, enters from below
+    FrameLayout {
+        x_pct: 42.0,
+        y_pct: 74.0,
+        w: "clamp(140px, 18vw, 250px)",
+        h: "clamp(110px, 16vh, 200px)",
+        appear_at: 0.72,
+        from_x: 15.0,
+        from_y: 70.0,
+        drift_x: -0.3,
+        drift_y: -0.5,
+        z: 6,
+    },
+    // 13: Anni November — medium, upper area, enters from above
+    FrameLayout {
+        x_pct: 18.0,
+        y_pct: 2.0,
+        w: "clamp(190px, 24vw, 350px)",
+        h: "clamp(150px, 21vh, 280px)",
+        appear_at: 0.80,
+        from_x: 0.0,
+        from_y: -90.0,
+        drift_x: 0.5,
+        drift_y: 0.3,
+        z: 8,
+    },
+];
 
 #[component]
 pub fn Showcase() -> impl IntoView {
     let LightboxIndex(lightbox_idx) = expect_context::<LightboxIndex>();
 
-    let refs: [NodeRef<leptos::html::Div>; 7] = std::array::from_fn(|_| NodeRef::new());
-    let sigs: [(ReadSignal<f64>, WriteSignal<f64>); 7] = std::array::from_fn(|_| signal(0.0));
-    let writers: [WriteSignal<f64>; 7] = std::array::from_fn(|i| sigs[i].1);
+    let progress = RwSignal::new(0.0_f64);
+    let runway = RwSignal::new(0.0_f64);
+    let reduced_motion = RwSignal::new(false);
 
-    // Single scroll+resize listener that updates all 7 progress signals
-    {
-        let refs = refs;
-        let writers = writers;
-        Effect::new(move |_| {
-            let Some(window) = web_sys::window() else { return };
+    let wrapper_ref = NodeRef::<leptos::html::Div>::new();
 
-            // Respect prefers-reduced-motion — signals stay at 0 → static layout
-            let dominated = window
-                .match_media("(prefers-reduced-motion: reduce)")
-                .ok()
-                .flatten()
-                .is_some_and(|m| m.matches());
-            if dominated {
-                return;
-            }
+    Effect::new(move |_| {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
 
-            let compute: Rc<dyn Fn()> = Rc::new(move || {
-                let vh = web_sys::window()
-                    .and_then(|w| w.inner_height().ok())
+        let dominated = window
+            .match_media("(prefers-reduced-motion: reduce)")
+            .ok()
+            .flatten()
+            .is_some_and(|m| m.matches());
+        if dominated {
+            reduced_motion.set(true);
+            return;
+        }
+
+        let vh = window
+            .inner_height()
+            .ok()
+            .and_then(|v| v.as_f64())
+            .unwrap_or(800.0);
+
+        let available_scroll = RUNWAY_FACTOR * vh;
+        let wrapper_height = available_scroll + vh;
+        runway.set(wrapper_height);
+
+        let available_cell = Rc::new(Cell::new(available_scroll));
+
+        let compute_scroll = {
+            let available_cell = available_cell.clone();
+            Rc::new(move || {
+                let Some(wrapper_el) = wrapper_ref.get() else {
+                    return;
+                };
+                let el: web_sys::Element = (*wrapper_el).clone().into();
+                let rect = el.get_bounding_client_rect();
+                let wrapper_top = rect.top();
+
+                let avail = available_cell.get();
+                let offset = (-wrapper_top).clamp(0.0, avail);
+                let p = if avail > 0.0 { offset / avail } else { 0.0 };
+                progress.set(p);
+            })
+        };
+
+        let compute_resize = {
+            let available_cell = available_cell.clone();
+            let compute_scroll = compute_scroll.clone();
+            Rc::new(move || {
+                let Some(window) = web_sys::window() else {
+                    return;
+                };
+                let new_vh = window
+                    .inner_height()
+                    .ok()
                     .and_then(|v| v.as_f64())
                     .unwrap_or(800.0);
-                let vp_center = vh / 2.0;
-                for (i, nr) in refs.iter().enumerate() {
-                    if let Some(el) = nr.get() {
-                        let el: web_sys::Element = (*el).clone().into();
-                        let rect = el.get_bounding_client_rect();
-                        let el_center = rect.top() + rect.height() / 2.0;
-                        let p = (vp_center - el_center) / vp_center;
-                        writers[i].set(p.clamp(-1.5, 1.5));
-                    }
-                }
-            });
 
-            compute();
+                let new_avail = RUNWAY_FACTOR * new_vh;
+                let new_wrapper_h = new_avail + new_vh;
 
-            let c1 = compute.clone();
-            let c2 = compute;
-            let on_scroll = Closure::<dyn Fn()>::new(move || c1());
-            let on_resize = Closure::<dyn Fn()>::new(move || c2());
-            let _ = window
-                .add_event_listener_with_callback("scroll", on_scroll.as_ref().unchecked_ref());
-            let _ = window
-                .add_event_listener_with_callback("resize", on_resize.as_ref().unchecked_ref());
-            on_scroll.forget();
-            on_resize.forget();
-        });
-    }
+                available_cell.set(new_avail);
+                runway.set(new_wrapper_h);
+
+                compute_scroll();
+            })
+        };
+
+        compute_scroll();
+
+        let c1 = compute_scroll.clone();
+        let c2 = compute_resize;
+        let on_scroll = Closure::<dyn Fn()>::new(move || c1());
+        let on_resize = Closure::<dyn Fn()>::new(move || c2());
+        let _ =
+            window.add_event_listener_with_callback("scroll", on_scroll.as_ref().unchecked_ref());
+        let _ =
+            window.add_event_listener_with_callback("resize", on_resize.as_ref().unchecked_ref());
+        on_scroll.forget();
+        on_resize.forget();
+    });
 
     let open = move |idx: usize| move |_| lightbox_idx.set(Some(idx));
 
+    let runway_style = move || format!("height:{:.0}px", runway.get());
+
     view! {
-        <section class="bg-deep overflow-hidden">
-            <div class="max-w-7xl mx-auto px-4 sm:px-6 py-24 space-y-24">
-
-                // Group 1: Hero — drifts left → right
-                <div node_ref=refs[0]>
-                    <div style=move || scroll_style(sigs[0].0.get(), 6.0)>
-                        <div class="showcase-item showcase-item-hero cursor-pointer" on:click=open(0)>
-                            <img src=GALLERY_IMAGES[0].src alt=GALLERY_IMAGES[0].title class="showcase-img" loading="lazy" />
-                            <div class="showcase-vignette" />
+        <section class="bg-deep">
+            <Show
+                when=move || !reduced_motion.get()
+                fallback=move || {
+                    view! {
+                        <div class="showcase-grid">
+                            {GALLERY_IMAGES
+                                .iter()
+                                .enumerate()
+                                .map(|(i, img)| {
+                                    view! {
+                                        <div class="showcase-frame" on:click=open(i)>
+                                            <img
+                                                src=img.src
+                                                alt=img.title
+                                                loading="lazy"
+                                            />
+                                        </div>
+                                    }
+                                })
+                                .collect::<Vec<_>>()}
                         </div>
+                    }
+                }
+            >
+                <div node_ref=wrapper_ref style=runway_style>
+                    <div class="showcase-viewport">
+                        {LAYOUTS
+                            .iter()
+                            .zip(GALLERY_IMAGES.iter())
+                            .enumerate()
+                            .map(|(i, (layout, img))| {
+                                let frame_style = move || {
+                                    let p = progress.get();
+                                    let local =
+                                        ((p - layout.appear_at) / FADE_RANGE).clamp(0.0, 1.0);
+
+                                    let opacity = local;
+                                    let mut dx = layout.from_x * (1.0 - local);
+                                    let mut dy = layout.from_y * (1.0 - local);
+                                    let scale = 0.85 + 0.15 * local;
+
+                                    if local >= 1.0 {
+                                        let extra = p - layout.appear_at - FADE_RANGE;
+                                        dx += layout.drift_x * extra * 10.0;
+                                        dy += layout.drift_y * extra * 10.0;
+                                    }
+
+                                    format!(
+                                        "left:{x}%;top:{y}%;width:{w};height:{h};\
+                                         opacity:{op:.3};\
+                                         transform:translate({dx:.1}px,{dy:.1}px) scale({s:.3});\
+                                         z-index:{z}",
+                                        x = layout.x_pct,
+                                        y = layout.y_pct,
+                                        w = layout.w,
+                                        h = layout.h,
+                                        op = opacity,
+                                        dx = dx,
+                                        dy = dy,
+                                        s = scale,
+                                        z = layout.z,
+                                    )
+                                };
+
+                                view! {
+                                    <div class="showcase-frame" style=frame_style on:click=open(i)>
+                                        <img
+                                            src=img.src
+                                            alt=img.title
+                                            loading="lazy"
+                                        />
+                                    </div>
+                                }
+                            })
+                            .collect::<Vec<_>>()}
                     </div>
                 </div>
-
-                // Group 2: Duo — drifts right → left
-                <div node_ref=refs[1]>
-                    <div class="grid grid-cols-1 md:grid-cols-3 gap-6" style=move || scroll_style(sigs[1].0.get(), -7.0)>
-                        <div class="showcase-item showcase-item-tall md:col-span-2 cursor-pointer" on:click=open(1)>
-                            <img src=GALLERY_IMAGES[1].src alt=GALLERY_IMAGES[1].title class="showcase-img" loading="lazy" />
-                            <div class="showcase-vignette" />
-                        </div>
-                        <div class="showcase-item showcase-item-tall cursor-pointer" on:click=open(3)>
-                            <img src=GALLERY_IMAGES[3].src alt=GALLERY_IMAGES[3].title class="showcase-img" loading="lazy" />
-                            <div class="showcase-vignette" />
-                        </div>
-                    </div>
-                </div>
-
-                // Group 3: Strip — drifts left → right
-                <div node_ref=refs[2]>
-                    <div style=move || scroll_style(sigs[2].0.get(), 6.0)>
-                        <div class="showcase-item showcase-item-wide cursor-pointer" on:click=open(2)>
-                            <img src=GALLERY_IMAGES[2].src alt=GALLERY_IMAGES[2].title class="showcase-img" loading="lazy" />
-                            <div class="showcase-vignette" />
-                        </div>
-                    </div>
-                </div>
-
-                // Group 4: Triple — drifts right → left
-                <div node_ref=refs[3]>
-                    <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-6" style=move || scroll_style(sigs[3].0.get(), -7.0)>
-                        <div class="showcase-item showcase-item-med cursor-pointer" on:click=open(4)>
-                            <img src=GALLERY_IMAGES[4].src alt=GALLERY_IMAGES[4].title class="showcase-img" loading="lazy" />
-                            <div class="showcase-vignette" />
-                        </div>
-                        <div class="showcase-item showcase-item-med cursor-pointer" on:click=open(5)>
-                            <img src=GALLERY_IMAGES[5].src alt=GALLERY_IMAGES[5].title class="showcase-img" loading="lazy" />
-                            <div class="showcase-vignette" />
-                        </div>
-                        <div class="showcase-item showcase-item-med cursor-pointer" on:click=open(6)>
-                            <img src=GALLERY_IMAGES[6].src alt=GALLERY_IMAGES[6].title class="showcase-img" loading="lazy" />
-                            <div class="showcase-vignette" />
-                        </div>
-                    </div>
-                </div>
-
-                // Group 5: Accent — drifts left → right
-                <div node_ref=refs[4]>
-                    <div class="flex justify-center" style=move || scroll_style(sigs[4].0.get(), 8.0)>
-                        <div class="showcase-item showcase-item-med w-full md:w-2/3 cursor-pointer" on:click=open(7)>
-                            <img src=GALLERY_IMAGES[7].src alt=GALLERY_IMAGES[7].title class="showcase-img" loading="lazy" />
-                            <div class="showcase-vignette" />
-                        </div>
-                    </div>
-                </div>
-
-                // Group 6: Comics A — drifts right → left
-                <div node_ref=refs[5]>
-                    <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-6" style=move || scroll_style(sigs[5].0.get(), -7.0)>
-                        <div class="showcase-item showcase-item-med cursor-pointer" on:click=open(8)>
-                            <img src=GALLERY_IMAGES[8].src alt=GALLERY_IMAGES[8].title class="showcase-img" loading="lazy" />
-                            <div class="showcase-vignette" />
-                        </div>
-                        <div class="showcase-item showcase-item-med cursor-pointer" on:click=open(9)>
-                            <img src=GALLERY_IMAGES[9].src alt=GALLERY_IMAGES[9].title class="showcase-img" loading="lazy" />
-                            <div class="showcase-vignette" />
-                        </div>
-                        <div class="showcase-item showcase-item-med cursor-pointer" on:click=open(10)>
-                            <img src=GALLERY_IMAGES[10].src alt=GALLERY_IMAGES[10].title class="showcase-img" loading="lazy" />
-                            <div class="showcase-vignette" />
-                        </div>
-                    </div>
-                </div>
-
-                // Group 7: Comics B — drifts left → right
-                <div node_ref=refs[6]>
-                    <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-6" style=move || scroll_style(sigs[6].0.get(), 7.0)>
-                        <div class="showcase-item showcase-item-med cursor-pointer" on:click=open(11)>
-                            <img src=GALLERY_IMAGES[11].src alt=GALLERY_IMAGES[11].title class="showcase-img" loading="lazy" />
-                            <div class="showcase-vignette" />
-                        </div>
-                        <div class="showcase-item showcase-item-med cursor-pointer" on:click=open(12)>
-                            <img src=GALLERY_IMAGES[12].src alt=GALLERY_IMAGES[12].title class="showcase-img" loading="lazy" />
-                            <div class="showcase-vignette" />
-                        </div>
-                        <div class="showcase-item showcase-item-med cursor-pointer" on:click=open(13)>
-                            <img src=GALLERY_IMAGES[13].src alt=GALLERY_IMAGES[13].title class="showcase-img" loading="lazy" />
-                            <div class="showcase-vignette" />
-                        </div>
-                    </div>
-                </div>
-
-            </div>
+            </Show>
 
             <Lightbox images=GALLERY_IMAGES />
         </section>
