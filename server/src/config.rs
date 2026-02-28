@@ -16,6 +16,8 @@ pub struct Config {
     pub editor_role_ids: Vec<String>,
     // Frontend URL for redirects (e.g. http://localhost:5000 in dev)
     pub frontend_url: String,
+    // Directory for uploaded images
+    pub upload_dir: String,
 }
 
 impl Config {
@@ -53,6 +55,8 @@ impl Config {
             editor_role_ids,
             frontend_url: env::var("FRONTEND_URL")
                 .unwrap_or_else(|_| "http://localhost:5000".into()),
+            upload_dir: env::var("UPLOAD_DIR")
+                .unwrap_or_else(|_| "./uploads".into()),
         }
     }
 }

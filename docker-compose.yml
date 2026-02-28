@@ -17,8 +17,12 @@ services:
     environment:
       DATABASE_URL: postgres://sequoia:sequoia@db:5432/sequoia
       RUST_LOG: sequoia_home_server=info
+      UPLOAD_DIR: /app/uploads
+    volumes:
+      - uploads:/app/uploads
     depends_on:
       - db
 
 volumes:
   pgdata:
+  uploads:

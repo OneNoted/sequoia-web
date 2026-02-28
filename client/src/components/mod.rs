@@ -3,6 +3,7 @@ pub mod footer;
 pub mod gallery;
 pub mod hero;
 pub mod home;
+pub mod items;
 pub mod members;
 pub mod nav;
 pub mod recruitment;

@@ -12,4 +12,5 @@ pub struct AppState {
     pub discord_guild_id: String,
     pub editor_role_ids: Vec<String>,
     pub frontend_url: String,
+    pub upload_dir: String,
 }

@@ -8,8 +8,9 @@ use crate::app::CurrentUser;
 #[component]
 pub fn Nav() -> impl IntoView {
     let location = use_location();
-    let is_wiki = Memo::new(move |_| {
-        location.pathname.get().starts_with("/wiki")
+    let is_subpage = Memo::new(move |_| {
+        let path = location.pathname.get();
+        path.starts_with("/wiki") || path.starts_with("/items")
     });
 
     let user_ctx = expect_context::<CurrentUser>();
@@ -27,7 +28,7 @@ pub fn Nav() -> impl IntoView {
     view! {
         <nav class=move || {
             let base = "fixed top-0 left-0 right-0 z-[100] transition-colors duration-300";
-            if is_wiki.get() {
+            if is_subpage.get() {
                 format!("{base} bg-abyss/95 backdrop-blur-sm border-b border-border-subtle")
             } else {
                 format!("{base} bg-transparent")
@@ -46,6 +47,9 @@ pub fn Nav() -> impl IntoView {
                     </A>
                     <A href="/wiki" attr:class="text-xs font-display tracking-wide text-text-secondary hover:text-text-primary transition-colors uppercase">
                         "Wiki"
+                    </A>
+                    <A href="/items" attr:class="text-xs font-display tracking-wide text-text-secondary hover:text-text-primary transition-colors uppercase">
+                        "Items"
                     </A>
 
                     // User area

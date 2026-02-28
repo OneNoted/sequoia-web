@@ -21,6 +21,7 @@ DISCORD_GUILD_ID="${DISCORD_GUILD_ID:-}" \
 EDITOR_ROLE_IDS="${EDITOR_ROLE_IDS:-}" \
 SESSION_SECRET="${SESSION_SECRET:-dev-secret-change-in-production-needs-to-be-long-enough!!}" \
 FRONTEND_URL="${FRONTEND_URL:-http://localhost:5000}" \
+UPLOAD_DIR="${UPLOAD_DIR:-./uploads}" \
 cargo watch -C server -x run &
 
 # Give the server a moment to start before Trunk tries to proxy

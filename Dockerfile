@@ -1,5 +1,5 @@
 # ── Stage 1: Build client (WASM) ──
-FROM rust:1.86 AS client-build
+FROM rust:1.88 AS client-build
 RUN rustup target add wasm32-unknown-unknown
 RUN cargo install trunk
 
@@ -15,7 +15,7 @@ WORKDIR /build/client
 RUN trunk build --release
 
 # ── Stage 2: Build server ──
-FROM rust:1.86 AS server-build
+FROM rust:1.88 AS server-build
 
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
@@ -34,8 +34,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=server-build /build/target/release/sequoia-home-server /usr/local/bin/
 COPY --from=client-build /build/client/dist /app/dist
 
+RUN mkdir -p /app/uploads
+
 ENV CLIENT_DIST_DIR=/app/dist
 ENV PORT=3000
+ENV UPLOAD_DIR=/app/uploads
 
 EXPOSE 3000
 CMD ["sequoia-home-server"]

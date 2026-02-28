@@ -1,8 +1,9 @@
-use axum::extract::{Path, Query, State};
+use axum::extract::{Multipart, Path, Query, State};
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
+use tower_http::services::ServeDir;
 use tower_sessions::Session;
 
 use sequoia_home_shared::{
@@ -14,8 +15,9 @@ use crate::auth::AuthUser;
 use crate::state::AppState;
 
 const SESSION_USER_KEY: &str = "discord_id";
+const MAX_UPLOAD_SIZE: usize = 5 * 1024 * 1024; // 5 MB
 
-pub fn router() -> Router<AppState> {
+pub fn router(upload_dir: &str) -> Router<AppState> {
     Router::new()
         .route("/articles", get(list_articles).post(create_article))
         .route(
@@ -23,6 +25,8 @@ pub fn router() -> Router<AppState> {
             get(get_article).put(update_article),
         )
         .route("/articles/{slug}/revisions", get(get_revisions))
+        .route("/upload", post(upload_image))
+        .nest_service("/uploads", ServeDir::new(upload_dir))
 }
 
 // ─── Query params ────────────────────────────────────────────────
@@ -233,6 +237,55 @@ async fn get_revisions(
 
     let revisions = rows.into_iter().map(|r| r.into()).collect();
     Ok(Json(revisions))
+}
+
+/// POST /api/wiki/upload — upload an image (requires editor role)
+async fn upload_image(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    mut multipart: Multipart,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !auth.info.can_edit {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    while let Some(field) = multipart.next_field().await.map_err(|_| StatusCode::BAD_REQUEST)? {
+        if field.name() != Some("file") {
+            continue;
+        }
+
+        let content_type = field
+            .content_type()
+            .ok_or(StatusCode::UNSUPPORTED_MEDIA_TYPE)?
+            .to_string();
+
+        let ext = match content_type.as_str() {
+            "image/jpeg" => "jpg",
+            "image/png" => "png",
+            "image/gif" => "gif",
+            "image/webp" => "webp",
+            _ => return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE),
+        };
+
+        let data = field.bytes().await.map_err(|_| StatusCode::BAD_REQUEST)?;
+
+        if data.len() > MAX_UPLOAD_SIZE {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+
+        let filename = format!("{}.{ext}", uuid::Uuid::new_v4());
+        let path = std::path::Path::new(&state.upload_dir).join(&filename);
+
+        tokio::fs::write(&path, &data).await.map_err(|e| {
+            tracing::error!("Failed to write upload: {e}");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+
+        let url = format!("/api/wiki/uploads/{filename}");
+        return Ok(Json(serde_json::json!({ "url": url })));
+    }
+
+    Err(StatusCode::BAD_REQUEST)
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────

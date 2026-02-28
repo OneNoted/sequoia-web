@@ -1,4 +1,5 @@
 use gloo_net::http::Request;
+use serde::Deserialize;
 use sequoia_home_shared::{
     CreateArticleRequest, UpdateArticleRequest, WikiArticleDetail, WikiArticleSummary,
     WikiRevision,
@@ -76,6 +77,37 @@ pub async fn update_article(
     }
 
     resp.json().await.map_err(|e| e.to_string())
+}
+
+#[derive(Deserialize)]
+struct UploadResponse {
+    url: String,
+}
+
+/// Upload an image file and return its URL.
+pub async fn upload_image(file: web_sys::File) -> Result<String, String> {
+    let form_data = web_sys::FormData::new().map_err(|_| "Failed to create FormData".to_string())?;
+    form_data
+        .append_with_blob_and_filename("file", &file, &file.name())
+        .map_err(|_| "Failed to append file".to_string())?;
+
+    let resp = Request::post("/api/wiki/upload")
+        .body(form_data)
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    match resp.status() {
+        413 => Err("Image too large (max 5 MB)".to_string()),
+        415 => Err("Unsupported file type (use JPEG, PNG, GIF, or WebP)".to_string()),
+        403 => Err("No permission to upload".to_string()),
+        s if s >= 400 => Err(format!("Upload failed: {s}")),
+        _ => {
+            let body: UploadResponse = resp.json().await.map_err(|e| e.to_string())?;
+            Ok(body.url)
+        }
+    }
 }
 
 /// Fetch revision history for an article.

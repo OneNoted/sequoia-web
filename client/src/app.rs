@@ -9,6 +9,7 @@ use crate::api::types::GuildData;
 use crate::api::wynncraft::{fetch_guild, fetch_guild_raid_completions, fetch_players};
 use crate::components::home::HomePage;
 use crate::components::nav::Nav;
+use crate::components::items::ItemsPage;
 use crate::components::wiki::WikiIndex;
 use crate::components::wiki::article_view::WikiArticlePage;
 use crate::config::officers::{OfficerConfig, fetch_officers};
@@ -72,6 +73,7 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("/") view=HomePage />
                     <Route path=path!("/wiki") view=WikiIndex />
                     <Route path=path!("/wiki/:slug") view=WikiArticlePage />
+                    <Route path=path!("/items") view=ItemsPage />
                 </Routes>
             </main>
         </Router>

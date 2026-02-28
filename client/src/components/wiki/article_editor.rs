@@ -1,7 +1,8 @@
 use leptos::prelude::*;
 use sequoia_home_shared::{CreateArticleRequest, UpdateArticleRequest};
+use wasm_bindgen::JsCast;
 
-use crate::api::wiki::{create_article, fetch_article, update_article};
+use crate::api::wiki::{create_article, fetch_article, update_article, upload_image};
 use crate::components::wiki::markdown::render_markdown;
 use crate::components::wiki::sidebar::CATEGORIES;
 
@@ -15,8 +16,11 @@ pub fn ArticleEditor(
     let content = RwSignal::new(String::new());
     let category = RwSignal::new("class-builds".to_string());
     let saving = RwSignal::new(false);
+    let uploading = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let is_edit = slug.is_some();
+    let textarea_ref = NodeRef::<leptos::html::Textarea>::new();
+    let file_input_ref = NodeRef::<leptos::html::Input>::new();
 
     // Load existing article data if editing
     if let Some(slug) = slug.clone() {
@@ -71,6 +75,50 @@ pub fn ArticleEditor(
                 }
             }
         });
+    };
+
+    let handle_file_change = move |_| {
+        let input = file_input_ref.get().expect("file input ref");
+        let input_el: &web_sys::HtmlInputElement = input.as_ref();
+        let files = match input_el.files() {
+            Some(f) => f,
+            None => return,
+        };
+        let file = match files.get(0) {
+            Some(f) => f,
+            None => return,
+        };
+
+        uploading.set(true);
+        error.set(None);
+
+        let textarea = textarea_ref.get().expect("textarea ref");
+        let textarea_el: web_sys::HtmlTextAreaElement = (*textarea).clone().unchecked_into();
+        let filename = file.name();
+
+        leptos::task::spawn_local(async move {
+            match upload_image(file).await {
+                Ok(url) => {
+                    let md = format!("![{filename}]({url})");
+                    let start = textarea_el.selection_start().ok().flatten().unwrap_or(0) as usize;
+                    let current = content.get_untracked();
+                    let (before, after) = current.split_at(start.min(current.len()));
+                    content.set(format!("{before}{md}{after}"));
+                }
+                Err(e) => error.set(Some(e)),
+            }
+            uploading.set(false);
+        });
+
+        // Reset the input so the same file can be re-selected
+        input_el.set_value("");
+    };
+
+    let trigger_file_picker = move |_| {
+        if let Some(input) = file_input_ref.get() {
+            let el: &web_sys::HtmlInputElement = input.as_ref();
+            el.click();
+        }
     };
 
     view! {
@@ -130,15 +178,35 @@ pub fn ArticleEditor(
                 </div>
             </div>
 
+            // Hidden file input for image upload
+            <input
+                type="file"
+                accept="image/*"
+                class="hidden"
+                node_ref=file_input_ref
+                on:change=handle_file_change
+            />
+
             // Split pane: editor | preview
             <div class="flex flex-1 overflow-hidden">
                 // Editor
                 <div class="flex-1 flex flex-col border-r border-border-subtle">
+                    // Toolbar
+                    <div class="flex items-center gap-2 px-4 py-1.5 border-b border-border-subtle bg-deep/50">
+                        <button
+                            class="px-2 py-0.5 text-xs text-text-secondary hover:text-gold border border-border-subtle rounded transition-colors disabled:opacity-50"
+                            disabled=move || uploading.get()
+                            on:click=trigger_file_picker
+                        >
+                            {move || if uploading.get() { "Uploading..." } else { "Image" }}
+                        </button>
+                    </div>
                     <textarea
                         class="flex-1 bg-deep text-text-primary font-mono text-sm p-4 resize-none focus:outline-none leading-relaxed"
                         placeholder="Write your article in Markdown..."
                         prop:value=move || content.get()
                         on:input=move |ev| content.set(event_target_value(&ev))
+                        node_ref=textarea_ref
                     />
                 </div>
 
