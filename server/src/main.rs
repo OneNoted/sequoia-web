@@ -1,13 +1,18 @@
+mod auth;
 mod config;
 mod routes;
 mod services;
 mod state;
+mod wiki;
 
 use axum::Router;
 use axum::routing::get;
 use sqlx::postgres::PgPoolOptions;
 use tower_http::cors::CorsLayer;
-use tower_http::services::ServeDir;
+use tower_http::services::{ServeDir, ServeFile};
+use tower_sessions::cookie::time::Duration;
+use tower_sessions::{Expiry, SessionManagerLayer};
+use tower_sessions_sqlx_store::PostgresStore;
 
 use crate::config::Config;
 use crate::state::AppState;
@@ -32,13 +37,39 @@ async fn main() {
 
     // Run migrations
     tracing::info!("Running migrations...");
-    let migration_sql = include_str!("../migrations/001_player_data.sql");
-    sqlx::query(migration_sql)
-        .execute(&db)
-        .await
-        .expect("Failed to run migrations");
+    for migration in &[
+        include_str!("../migrations/001_player_data.sql"),
+        include_str!("../migrations/002_users.sql"),
+        include_str!("../migrations/003_wiki.sql"),
+    ] {
+        sqlx::query(migration)
+            .execute(&db)
+            .await
+            .expect("Failed to run migration");
+    }
 
-    let state = AppState { db: db.clone() };
+    // Session store
+    let session_store = PostgresStore::new(db.clone());
+    session_store.migrate().await.expect("Failed to migrate session store");
+
+    let session_layer = SessionManagerLayer::new(session_store)
+        .with_expiry(Expiry::OnInactivity(Duration::days(7)))
+        .with_secure(false); // set true in production behind HTTPS
+
+    // OAuth client
+    let oauth_client = auth::build_oauth_client(
+        &config.discord_client_id,
+        &config.discord_client_secret,
+        &config.discord_redirect_uri,
+    );
+
+    let state = AppState {
+        db: db.clone(),
+        oauth_client,
+        discord_guild_id: config.discord_guild_id.clone(),
+        editor_role_ids: config.editor_role_ids.clone(),
+        frontend_url: config.frontend_url.clone(),
+    };
 
     // Start background poller
     let poll_db = db.clone();
@@ -50,12 +81,20 @@ async fn main() {
     // Build router
     let api_routes = Router::new()
         .route("/players", get(routes::get_players))
-        .route("/players/{username}", get(routes::get_player));
+        .route("/players/{username}", get(routes::get_player))
+        .nest("/auth", auth::router())
+        .nest("/wiki", wiki::router());
+
+    // SPA fallback: serve index.html for all non-API, non-asset routes
+    let index_path = format!("{}/index.html", &config.client_dist_dir);
+    let spa_fallback = ServeDir::new(&config.client_dist_dir)
+        .fallback(ServeFile::new(&index_path));
 
     let app = Router::new()
         .nest("/api", api_routes)
-        .fallback_service(ServeDir::new(&config.client_dist_dir))
+        .fallback_service(spa_fallback)
         .layer(CorsLayer::permissive())
+        .layer(session_layer)
         .with_state(state);
 
     let addr = format!("0.0.0.0:{}", config.port);

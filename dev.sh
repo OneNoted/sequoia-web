@@ -13,6 +13,13 @@ echo "Starting server (cargo-watch)..."
 DATABASE_URL="postgres://sequoia:sequoia@localhost:5432/sequoia" \
 RUST_LOG="sequoia_home_server=debug" \
 POLL_INTERVAL_SECS=300 \
+DISCORD_CLIENT_ID="${DISCORD_CLIENT_ID:-}" \
+DISCORD_CLIENT_SECRET="${DISCORD_CLIENT_SECRET:-}" \
+DISCORD_REDIRECT_URI="${DISCORD_REDIRECT_URI:-http://localhost:3000/api/auth/callback}" \
+DISCORD_GUILD_ID="${DISCORD_GUILD_ID:-}" \
+EDITOR_ROLE_IDS="${EDITOR_ROLE_IDS:-}" \
+SESSION_SECRET="${SESSION_SECRET:-dev-secret-change-in-production-needs-to-be-long-enough!!}" \
+FRONTEND_URL="${FRONTEND_URL:-http://localhost:5000}" \
 cargo watch -C server -x run &
 
 # Give the server a moment to start before Trunk tries to proxy

@@ -1,0 +1,380 @@
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::routing::get;
+use axum::{Json, Router};
+use serde::Deserialize;
+use tower_sessions::Session;
+
+use sequoia_home_shared::{
+    CreateArticleRequest, UpdateArticleRequest, WikiArticleDetail, WikiArticleSummary,
+    WikiRevision,
+};
+
+use crate::auth::AuthUser;
+use crate::state::AppState;
+
+const SESSION_USER_KEY: &str = "discord_id";
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/articles", get(list_articles).post(create_article))
+        .route(
+            "/articles/{slug}",
+            get(get_article).put(update_article),
+        )
+        .route("/articles/{slug}/revisions", get(get_revisions))
+}
+
+// ─── Query params ────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct ListParams {
+    category: Option<String>,
+}
+
+// ─── Handlers ────────────────────────────────────────────────────
+
+/// GET /api/wiki/articles?category= — list articles (requires login)
+async fn list_articles(
+    State(state): State<AppState>,
+    session: Session,
+    Query(params): Query<ListParams>,
+) -> Result<Json<Vec<WikiArticleSummary>>, StatusCode> {
+    require_login(&session).await?;
+
+    let rows = if let Some(cat) = &params.category {
+        sqlx::query_as::<_, ArticleSummaryRow>(
+            "SELECT a.id, a.slug, a.title, a.category, a.updated_at,
+                    u.username AS author_name, u.avatar_url AS author_avatar
+             FROM wiki_articles a
+             JOIN users u ON u.discord_id = a.author_discord_id
+             WHERE a.category = $1
+             ORDER BY a.updated_at DESC",
+        )
+        .bind(cat)
+        .fetch_all(&state.db)
+        .await
+    } else {
+        sqlx::query_as::<_, ArticleSummaryRow>(
+            "SELECT a.id, a.slug, a.title, a.category, a.updated_at,
+                    u.username AS author_name, u.avatar_url AS author_avatar
+             FROM wiki_articles a
+             JOIN users u ON u.discord_id = a.author_discord_id
+             ORDER BY a.updated_at DESC",
+        )
+        .fetch_all(&state.db)
+        .await
+    }
+    .map_err(|e| {
+        tracing::error!("Failed to list articles: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    let summaries = rows.into_iter().map(|r| r.into()).collect();
+    Ok(Json(summaries))
+}
+
+/// GET /api/wiki/articles/{slug} — get article detail (requires login)
+async fn get_article(
+    State(state): State<AppState>,
+    session: Session,
+    Path(slug): Path<String>,
+) -> Result<Json<WikiArticleDetail>, StatusCode> {
+    require_login(&session).await?;
+
+    let row = sqlx::query_as::<_, ArticleDetailRow>(
+        "SELECT a.id, a.slug, a.title, a.content, a.category,
+                a.author_discord_id, a.created_at, a.updated_at,
+                u.username AS author_name, u.avatar_url AS author_avatar
+         FROM wiki_articles a
+         JOIN users u ON u.discord_id = a.author_discord_id
+         WHERE a.slug = $1",
+    )
+    .bind(&slug)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| {
+        tracing::error!("Failed to get article: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?
+    .ok_or(StatusCode::NOT_FOUND)?;
+
+    Ok(Json(row.into()))
+}
+
+/// POST /api/wiki/articles — create article (requires editor role)
+async fn create_article(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<CreateArticleRequest>,
+) -> Result<Json<WikiArticleDetail>, StatusCode> {
+    if !auth.info.can_edit {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    let slug = generate_slug(&body.title);
+
+    // Check for slug collision and append suffix if needed
+    let final_slug = ensure_unique_slug(&state, &slug).await?;
+
+    let row = sqlx::query_as::<_, ArticleDetailRow>(
+        "INSERT INTO wiki_articles (slug, title, content, category, author_discord_id)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id, slug, title, content, category, author_discord_id,
+                   created_at, updated_at,
+                   $6::text AS author_name, $7::text AS author_avatar",
+    )
+    .bind(&final_slug)
+    .bind(&body.title)
+    .bind(&body.content)
+    .bind(&body.category)
+    .bind(&auth.info.discord_id)
+    .bind(&auth.info.username)
+    .bind(&auth.info.avatar_url)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|e| {
+        tracing::error!("Failed to create article: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    Ok(Json(row.into()))
+}
+
+/// PUT /api/wiki/articles/{slug} — update article (requires editor role)
+async fn update_article(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(slug): Path<String>,
+    Json(body): Json<UpdateArticleRequest>,
+) -> Result<Json<WikiArticleDetail>, StatusCode> {
+    if !auth.info.can_edit {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    // Fetch current article for revision snapshot
+    let current = sqlx::query_as::<_, ArticleContentRow>(
+        "SELECT id, content FROM wiki_articles WHERE slug = $1",
+    )
+    .bind(&slug)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| {
+        tracing::error!("Failed to find article for update: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?
+    .ok_or(StatusCode::NOT_FOUND)?;
+
+    // Snapshot current content as revision
+    sqlx::query(
+        "INSERT INTO wiki_revisions (article_id, content, editor_discord_id)
+         VALUES ($1, $2, $3)",
+    )
+    .bind(current.id)
+    .bind(&current.content)
+    .bind(&auth.info.discord_id)
+    .execute(&state.db)
+    .await
+    .map_err(|e| {
+        tracing::error!("Failed to create revision: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    // Update the article
+    let row = sqlx::query_as::<_, ArticleDetailRow>(
+        "UPDATE wiki_articles SET
+            title = COALESCE($2, title),
+            content = COALESCE($3, content),
+            category = COALESCE($4, category),
+            updated_at = now()
+         WHERE slug = $1
+         RETURNING id, slug, title, content, category, author_discord_id,
+                   created_at, updated_at,
+                   (SELECT username FROM users WHERE discord_id = author_discord_id) AS author_name,
+                   (SELECT avatar_url FROM users WHERE discord_id = author_discord_id) AS author_avatar",
+    )
+    .bind(&slug)
+    .bind(&body.title)
+    .bind(&body.content)
+    .bind(&body.category)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|e| {
+        tracing::error!("Failed to update article: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    Ok(Json(row.into()))
+}
+
+/// GET /api/wiki/articles/{slug}/revisions — revision history (requires login)
+async fn get_revisions(
+    State(state): State<AppState>,
+    session: Session,
+    Path(slug): Path<String>,
+) -> Result<Json<Vec<WikiRevision>>, StatusCode> {
+    require_login(&session).await?;
+
+    let rows = sqlx::query_as::<_, RevisionRow>(
+        "SELECT r.id, r.content, r.created_at, u.username AS editor_name
+         FROM wiki_revisions r
+         JOIN wiki_articles a ON a.id = r.article_id
+         JOIN users u ON u.discord_id = r.editor_discord_id
+         WHERE a.slug = $1
+         ORDER BY r.created_at DESC",
+    )
+    .bind(&slug)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| {
+        tracing::error!("Failed to get revisions: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    let revisions = rows.into_iter().map(|r| r.into()).collect();
+    Ok(Json(revisions))
+}
+
+// ─── Helpers ─────────────────────────────────────────────────────
+
+async fn require_login(session: &Session) -> Result<String, StatusCode> {
+    session
+        .get::<String>(SESSION_USER_KEY)
+        .await
+        .unwrap_or(None)
+        .ok_or(StatusCode::UNAUTHORIZED)
+}
+
+fn generate_slug(title: &str) -> String {
+    title
+        .to_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+        .chars()
+        .take(80)
+        .collect()
+}
+
+async fn ensure_unique_slug(state: &AppState, base: &str) -> Result<String, StatusCode> {
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM wiki_articles WHERE slug = $1)")
+        .bind(base)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| {
+            tracing::error!("Slug check failed: {e}");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+
+    if !exists {
+        return Ok(base.to_string());
+    }
+
+    for i in 2..100 {
+        let candidate = format!("{base}-{i}");
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM wiki_articles WHERE slug = $1)")
+                .bind(&candidate)
+                .fetch_one(&state.db)
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if !exists {
+            return Ok(candidate);
+        }
+    }
+
+    Err(StatusCode::CONFLICT)
+}
+
+// ─── DB row types ────────────────────────────────────────────────
+
+#[derive(sqlx::FromRow)]
+struct ArticleSummaryRow {
+    id: i32,
+    slug: String,
+    title: String,
+    category: String,
+    updated_at: chrono::DateTime<chrono::Utc>,
+    author_name: String,
+    author_avatar: Option<String>,
+}
+
+impl From<ArticleSummaryRow> for WikiArticleSummary {
+    fn from(r: ArticleSummaryRow) -> Self {
+        Self {
+            id: r.id,
+            slug: r.slug,
+            title: r.title,
+            category: r.category,
+            author_name: r.author_name,
+            author_avatar: r.author_avatar,
+            updated_at: r.updated_at.to_rfc3339(),
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct ArticleDetailRow {
+    id: i32,
+    slug: String,
+    title: String,
+    content: String,
+    category: String,
+    author_discord_id: String,
+    created_at: chrono::DateTime<chrono::Utc>,
+    updated_at: chrono::DateTime<chrono::Utc>,
+    author_name: String,
+    author_avatar: Option<String>,
+}
+
+impl From<ArticleDetailRow> for WikiArticleDetail {
+    fn from(r: ArticleDetailRow) -> Self {
+        Self {
+            id: r.id,
+            slug: r.slug,
+            title: r.title,
+            content: r.content,
+            category: r.category,
+            author_discord_id: r.author_discord_id,
+            author_name: r.author_name,
+            author_avatar: r.author_avatar,
+            created_at: r.created_at.to_rfc3339(),
+            updated_at: r.updated_at.to_rfc3339(),
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct ArticleContentRow {
+    id: i32,
+    content: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct RevisionRow {
+    id: i32,
+    content: String,
+    created_at: chrono::DateTime<chrono::Utc>,
+    editor_name: String,
+}
+
+impl From<RevisionRow> for WikiRevision {
+    fn from(r: RevisionRow) -> Self {
+        Self {
+            id: r.id,
+            content: r.content,
+            editor_name: r.editor_name,
+            created_at: r.created_at.to_rfc3339(),
+        }
+    }
+}

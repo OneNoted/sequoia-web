@@ -1,0 +1,273 @@
+use axum::extract::{FromRef, FromRequestParts, Query, State};
+use axum::http::StatusCode;
+use axum::http::request::Parts;
+use axum::response::{IntoResponse, Redirect};
+use axum::routing::get;
+use axum::{Json, Router};
+use oauth2::{
+    AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken, EndpointNotSet, EndpointSet,
+    RedirectUrl, Scope, TokenResponse, TokenUrl,
+};
+use oauth2::basic::BasicClient;
+use serde::Deserialize;
+use tower_sessions::Session;
+
+use sequoia_home_shared::UserInfo;
+
+use crate::state::AppState;
+
+const DISCORD_AUTH_URL: &str = "https://discord.com/api/oauth2/authorize";
+const DISCORD_TOKEN_URL: &str = "https://discord.com/api/oauth2/token";
+const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
+const SESSION_USER_KEY: &str = "discord_id";
+
+/// Build the OAuth2 client from config values.
+pub fn build_oauth_client(
+    client_id: &str,
+    client_secret: &str,
+    redirect_uri: &str,
+) -> BasicClient<EndpointSet, EndpointNotSet, EndpointNotSet, EndpointNotSet, EndpointSet> {
+    BasicClient::new(ClientId::new(client_id.to_string()))
+        .set_client_secret(ClientSecret::new(client_secret.to_string()))
+        .set_auth_uri(AuthUrl::new(DISCORD_AUTH_URL.to_string()).expect("Invalid auth URL"))
+        .set_token_uri(TokenUrl::new(DISCORD_TOKEN_URL.to_string()).expect("Invalid token URL"))
+        .set_redirect_uri(RedirectUrl::new(redirect_uri.to_string()).expect("Invalid redirect URI"))
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/discord", get(discord_login))
+        .route("/callback", get(discord_callback))
+        .route("/me", get(get_me))
+        .route("/logout", axum::routing::post(logout))
+}
+
+// ─── Handlers ────────────────────────────────────────────────────
+
+/// GET /api/auth/discord — redirect to Discord OAuth
+async fn discord_login(State(state): State<AppState>, session: Session) -> impl IntoResponse {
+    let (auth_url, csrf_token) = state
+        .oauth_client
+        .authorize_url(CsrfToken::new_random)
+        .add_scope(Scope::new("identify".to_string()))
+        .add_scope(Scope::new("guilds.members.read".to_string()))
+        .url();
+
+    session
+        .insert("csrf_token", csrf_token.secret().clone())
+        .await
+        .ok();
+
+    Redirect::temporary(auth_url.as_str())
+}
+
+#[derive(Deserialize)]
+struct CallbackParams {
+    code: String,
+    state: String,
+}
+
+/// GET /api/auth/callback — exchange code, fetch user, upsert, redirect
+async fn discord_callback(
+    State(state): State<AppState>,
+    session: Session,
+    Query(params): Query<CallbackParams>,
+) -> Result<impl IntoResponse, StatusCode> {
+    // Validate CSRF
+    let stored_csrf: Option<String> = session.get("csrf_token").await.unwrap_or(None);
+    session.remove::<String>("csrf_token").await.ok();
+
+    if stored_csrf.as_deref() != Some(&params.state) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    // Exchange code for token
+    let http_client = reqwest::Client::new();
+    let token_result = state
+        .oauth_client
+        .exchange_code(AuthorizationCode::new(params.code))
+        .request_async(&http_client)
+        .await
+        .map_err(|e| {
+            tracing::error!("Token exchange failed: {e}");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+
+    let access_token = token_result.access_token().secret().clone();
+
+    // Fetch Discord user
+    let discord_user: DiscordUser = http_client
+        .get(format!("{DISCORD_API_BASE}/users/@me"))
+        .bearer_auth(&access_token)
+        .send()
+        .await
+        .map_err(|_| StatusCode::BAD_GATEWAY)?
+        .json()
+        .await
+        .map_err(|_| StatusCode::BAD_GATEWAY)?;
+
+    // Fetch guild member roles
+    let roles: Vec<String> = if !state.discord_guild_id.is_empty() {
+        let resp = http_client
+            .get(format!(
+                "{DISCORD_API_BASE}/users/@me/guilds/{}/member",
+                state.discord_guild_id
+            ))
+            .bearer_auth(&access_token)
+            .send()
+            .await;
+
+        match resp {
+            Ok(r) if r.status().is_success() => {
+                r.json::<GuildMember>()
+                    .await
+                    .map(|m| m.roles)
+                    .unwrap_or_default()
+            }
+            _ => vec![],
+        }
+    } else {
+        vec![]
+    };
+
+    let avatar_url = discord_user.avatar.map(|hash| {
+        format!(
+            "https://cdn.discordapp.com/avatars/{}/{hash}.png?size=128",
+            discord_user.id
+        )
+    });
+
+    let roles_json = serde_json::to_value(&roles).unwrap_or_default();
+
+    // Upsert user
+    sqlx::query(
+        "INSERT INTO users (discord_id, username, avatar_url, roles, last_login)
+         VALUES ($1, $2, $3, $4, now())
+         ON CONFLICT (discord_id) DO UPDATE SET
+            username = EXCLUDED.username,
+            avatar_url = EXCLUDED.avatar_url,
+            roles = EXCLUDED.roles,
+            last_login = now()",
+    )
+    .bind(&discord_user.id)
+    .bind(&discord_user.username)
+    .bind(&avatar_url)
+    .bind(&roles_json)
+    .execute(&state.db)
+    .await
+    .map_err(|e| {
+        tracing::error!("Failed to upsert user: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    // Store user ID in session
+    session
+        .insert(SESSION_USER_KEY, &discord_user.id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(Redirect::temporary(&format!("{}/wiki", state.frontend_url)))
+}
+
+/// GET /api/auth/me — return current user or 401
+async fn get_me(
+    State(state): State<AppState>,
+    session: Session,
+) -> Result<Json<UserInfo>, StatusCode> {
+    let discord_id: String = session
+        .get(SESSION_USER_KEY)
+        .await
+        .unwrap_or(None)
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+
+    let user = lookup_user(&state, &discord_id).await?;
+    Ok(Json(user))
+}
+
+/// POST /api/auth/logout — destroy session
+async fn logout(session: Session) -> StatusCode {
+    session.flush().await.ok();
+    StatusCode::OK
+}
+
+// ─── Auth extractor ──────────────────────────────────────────────
+
+/// Extractor that reads session, looks up user, and checks editor role.
+pub struct AuthUser {
+    pub info: UserInfo,
+}
+
+impl<S> FromRequestParts<S> for AuthUser
+where
+    AppState: FromRef<S>,
+    S: Send + Sync,
+{
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let session = Session::from_request_parts(parts, state)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+        let discord_id: String = session
+            .get(SESSION_USER_KEY)
+            .await
+            .unwrap_or(None)
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+
+        let app_state = AppState::from_ref(state);
+        let info = lookup_user(&app_state, &discord_id).await?;
+        Ok(AuthUser { info })
+    }
+}
+
+// ─── Helpers ─────────────────────────────────────────────────────
+
+async fn lookup_user(state: &AppState, discord_id: &str) -> Result<UserInfo, StatusCode> {
+    let row = sqlx::query_as::<_, UserRow>(
+        "SELECT discord_id, username, avatar_url, roles FROM users WHERE discord_id = $1",
+    )
+    .bind(discord_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| {
+        tracing::error!("Failed to query user: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?
+    .ok_or(StatusCode::UNAUTHORIZED)?;
+
+    let user_roles: Vec<String> =
+        serde_json::from_value(row.roles.clone()).unwrap_or_default();
+
+    let can_edit = state
+        .editor_role_ids
+        .iter()
+        .any(|role_id| user_roles.contains(role_id));
+
+    Ok(UserInfo {
+        discord_id: row.discord_id,
+        username: row.username,
+        avatar_url: row.avatar_url,
+        can_edit,
+    })
+}
+
+#[derive(sqlx::FromRow)]
+struct UserRow {
+    discord_id: String,
+    username: String,
+    avatar_url: Option<String>,
+    roles: serde_json::Value,
+}
+
+#[derive(Deserialize)]
+struct DiscordUser {
+    id: String,
+    username: String,
+    avatar: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GuildMember {
+    roles: Vec<String>,
+}

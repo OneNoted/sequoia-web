@@ -810,6 +810,198 @@
 }
 
 /* ═══════════════════════════════════════════════════════════════════
+   WIKI — content typography
+   ═══════════════════════════════════════════════════════════════════ */
+
+.wiki-content h1 {
+  font-family: var(--font-display);
+  font-size: 1.75rem;
+  background: linear-gradient(135deg, #f5c542, #ffd966, #c49a2a);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  margin-bottom: 1rem;
+  margin-top: 2rem;
+  letter-spacing: 0.03em;
+}
+
+.wiki-content h2 {
+  font-family: var(--font-display);
+  font-size: 1.35rem;
+  color: #f5c542;
+  margin-bottom: 0.75rem;
+  margin-top: 1.75rem;
+  letter-spacing: 0.03em;
+}
+
+.wiki-content h3 {
+  font-family: var(--font-display);
+  font-size: 1.1rem;
+  color: #c49a2a;
+  margin-bottom: 0.5rem;
+  margin-top: 1.5rem;
+  letter-spacing: 0.03em;
+}
+
+.wiki-content h1:first-child,
+.wiki-content h2:first-child,
+.wiki-content h3:first-child {
+  margin-top: 0;
+}
+
+.wiki-content p {
+  color: #e2e0d8;
+  line-height: 1.75;
+  margin-bottom: 1rem;
+}
+
+.wiki-content a {
+  color: #f5c542;
+  text-decoration: none;
+  transition: text-decoration 0.15s;
+}
+
+.wiki-content a:hover {
+  text-decoration: underline;
+}
+
+.wiki-content code {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  background: #1a1d2a;
+  border: 1px solid #282c3e;
+  border-radius: 4px;
+  padding: 0.15em 0.4em;
+}
+
+.wiki-content pre {
+  margin-bottom: 1rem;
+}
+
+.wiki-content pre > code {
+  display: block;
+  background: #13161f;
+  border: 1px solid #282c3e;
+  border-radius: 6px;
+  padding: 1rem;
+  overflow-x: auto;
+  line-height: 1.5;
+}
+
+.wiki-content table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-bottom: 1rem;
+}
+
+.wiki-content th,
+.wiki-content td {
+  border: 1px solid #282c3e;
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+  font-size: 0.875rem;
+}
+
+.wiki-content th {
+  background: #1a1d2a;
+  font-family: var(--font-display);
+  font-size: 0.75rem;
+  color: #f5c542;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.wiki-content blockquote {
+  border-left: 4px solid rgba(245, 197, 66, 0.3);
+  padding-left: 1rem;
+  margin-bottom: 1rem;
+  font-style: italic;
+  color: #9a9590;
+}
+
+.wiki-content ul,
+.wiki-content ol {
+  margin-left: 1.5rem;
+  margin-bottom: 1rem;
+}
+
+.wiki-content ul {
+  list-style-type: disc;
+}
+
+.wiki-content ol {
+  list-style-type: decimal;
+}
+
+.wiki-content li {
+  margin-bottom: 0.25rem;
+  line-height: 1.65;
+}
+
+.wiki-content img {
+  border-radius: 0.5rem;
+  max-width: 100%;
+  height: auto;
+}
+
+.wiki-content hr {
+  border: none;
+  height: 1px;
+  background: linear-gradient(to right, transparent, rgba(245,197,66,0.18) 30%, rgba(245,197,66,0.18) 70%, transparent);
+  margin: 2rem 0;
+}
+
+.wiki-content input[type="checkbox"] {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border: 1px solid #282c3e;
+  border-radius: 3px;
+  background: #13161f;
+  vertical-align: middle;
+  margin-right: 0.4rem;
+  position: relative;
+}
+
+.wiki-content input[type="checkbox"]:checked {
+  background: rgba(245, 197, 66, 0.2);
+  border-color: rgba(245, 197, 66, 0.5);
+}
+
+.wiki-content input[type="checkbox"]:checked::after {
+  content: '✓';
+  position: absolute;
+  top: -1px;
+  left: 2px;
+  font-size: 10px;
+  color: #f5c542;
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   WIKI — sidebar
+   ═══════════════════════════════════════════════════════════════════ */
+
+.wiki-sidebar {
+  position: sticky;
+  top: 3.5rem;
+  height: calc(100vh - 3.5rem);
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   WIKI — login gate card glow
+   ═══════════════════════════════════════════════════════════════════ */
+
+.login-gate-card::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: 0.5rem;
+  background: linear-gradient(135deg, rgba(245,197,66,0.15), transparent 40%, transparent 60%, rgba(245,197,66,0.1));
+  z-index: -1;
+  pointer-events: none;
+}
+
+/* ═══════════════════════════════════════════════════════════════════
    REDUCED MOTION
    ═══════════════════════════════════════════════════════════════════ */
 

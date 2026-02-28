@@ -1,0 +1,93 @@
+use gloo_net::http::Request;
+use sequoia_home_shared::{
+    CreateArticleRequest, UpdateArticleRequest, WikiArticleDetail, WikiArticleSummary,
+    WikiRevision,
+};
+
+/// Fetch article list, optionally filtered by category.
+pub async fn fetch_articles(
+    category: Option<String>,
+) -> Result<Vec<WikiArticleSummary>, String> {
+    let url = match &category {
+        Some(cat) => format!("/api/wiki/articles?category={cat}"),
+        None => "/api/wiki/articles".to_string(),
+    };
+
+    let resp = Request::get(&url)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if !resp.ok() {
+        return Err(format!("Failed to fetch articles: {}", resp.status()));
+    }
+
+    resp.json().await.map_err(|e| e.to_string())
+}
+
+/// Fetch a single article by slug.
+pub async fn fetch_article(slug: &str) -> Result<WikiArticleDetail, String> {
+    let resp = Request::get(&format!("/api/wiki/articles/{slug}"))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if resp.status() == 404 {
+        return Err("Article not found".to_string());
+    }
+
+    if !resp.ok() {
+        return Err(format!("Failed to fetch article: {}", resp.status()));
+    }
+
+    resp.json().await.map_err(|e| e.to_string())
+}
+
+/// Create a new article.
+pub async fn create_article(req: &CreateArticleRequest) -> Result<WikiArticleDetail, String> {
+    let resp = Request::post("/api/wiki/articles")
+        .json(req)
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if !resp.ok() {
+        return Err(format!("Failed to create article: {}", resp.status()));
+    }
+
+    resp.json().await.map_err(|e| e.to_string())
+}
+
+/// Update an existing article.
+pub async fn update_article(
+    slug: &str,
+    req: &UpdateArticleRequest,
+) -> Result<WikiArticleDetail, String> {
+    let resp = Request::put(&format!("/api/wiki/articles/{slug}"))
+        .json(req)
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if !resp.ok() {
+        return Err(format!("Failed to update article: {}", resp.status()));
+    }
+
+    resp.json().await.map_err(|e| e.to_string())
+}
+
+/// Fetch revision history for an article.
+pub async fn fetch_revisions(slug: &str) -> Result<Vec<WikiRevision>, String> {
+    let resp = Request::get(&format!("/api/wiki/articles/{slug}/revisions"))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if !resp.ok() {
+        return Err(format!("Failed to fetch revisions: {}", resp.status()));
+    }
+
+    resp.json().await.map_err(|e| e.to_string())
+}
