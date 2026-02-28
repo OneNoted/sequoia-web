@@ -10,8 +10,8 @@ use crate::components::gallery::GALLERY_IMAGES;
 use crate::components::ui::lightbox::Lightbox;
 
 const N: usize = 14;
-const RUNWAY_FACTOR: f64 = 3.0;
-const FADE_RANGE: f64 = 0.10;
+const RUNWAY_FACTOR: f64 = 2.0;
+const FADE_RANGE: f64 = 0.12;
 
 struct FrameLayout {
     x_pct: f64,
@@ -27,6 +27,7 @@ struct FrameLayout {
 }
 
 static LAYOUTS: [FrameLayout; N] = [
+    // ── Wave 1 (appear 0.00–0.04): first burst ──
     // 0: Fruma Banner — large hero, left side, enters from left
     FrameLayout {
         x_pct: 3.0,
@@ -46,7 +47,7 @@ static LAYOUTS: [FrameLayout; N] = [
         y_pct: 3.0,
         w: "clamp(200px, 28vw, 400px)",
         h: "clamp(160px, 24vh, 340px)",
-        appear_at: 0.06,
+        appear_at: 0.01,
         from_x: 100.0,
         from_y: -30.0,
         drift_x: -0.5,
@@ -59,7 +60,7 @@ static LAYOUTS: [FrameLayout; N] = [
         y_pct: 58.0,
         w: "clamp(150px, 20vw, 260px)",
         h: "clamp(120px, 17vh, 220px)",
-        appear_at: 0.12,
+        appear_at: 0.02,
         from_x: 0.0,
         from_y: 80.0,
         drift_x: 0.3,
@@ -72,7 +73,7 @@ static LAYOUTS: [FrameLayout; N] = [
         y_pct: 42.0,
         w: "clamp(200px, 26vw, 380px)",
         h: "clamp(170px, 24vh, 330px)",
-        appear_at: 0.18,
+        appear_at: 0.03,
         from_x: 90.0,
         from_y: 20.0,
         drift_x: -0.7,
@@ -85,13 +86,14 @@ static LAYOUTS: [FrameLayout; N] = [
         y_pct: 62.0,
         w: "clamp(150px, 18vw, 250px)",
         h: "clamp(130px, 18vh, 230px)",
-        appear_at: 0.24,
+        appear_at: 0.04,
         from_x: -80.0,
         from_y: 20.0,
         drift_x: 0.5,
         drift_y: -0.4,
         z: 2,
     },
+    // ── Wave 2 (appear 0.30–0.34): middle cluster ──
     // 5: Nolers II — large, center, enters from above
     FrameLayout {
         x_pct: 28.0,
@@ -111,7 +113,7 @@ static LAYOUTS: [FrameLayout; N] = [
         y_pct: 14.0,
         w: "clamp(140px, 18vw, 240px)",
         h: "clamp(120px, 16vh, 210px)",
-        appear_at: 0.36,
+        appear_at: 0.31,
         from_x: 70.0,
         from_y: -25.0,
         drift_x: -0.6,
@@ -124,7 +126,7 @@ static LAYOUTS: [FrameLayout; N] = [
         y_pct: 34.0,
         w: "clamp(230px, 30vw, 440px)",
         h: "clamp(190px, 28vh, 380px)",
-        appear_at: 0.42,
+        appear_at: 0.32,
         from_x: -110.0,
         from_y: 0.0,
         drift_x: 0.6,
@@ -137,7 +139,7 @@ static LAYOUTS: [FrameLayout; N] = [
         y_pct: 68.0,
         w: "clamp(150px, 19vw, 260px)",
         h: "clamp(120px, 17vh, 220px)",
-        appear_at: 0.48,
+        appear_at: 0.33,
         from_x: 0.0,
         from_y: 90.0,
         drift_x: 0.2,
@@ -150,13 +152,14 @@ static LAYOUTS: [FrameLayout; N] = [
         y_pct: 1.0,
         w: "clamp(190px, 25vw, 360px)",
         h: "clamp(160px, 22vh, 300px)",
-        appear_at: 0.54,
+        appear_at: 0.34,
         from_x: -20.0,
         from_y: -80.0,
         drift_x: 0.4,
         drift_y: 0.6,
         z: 5,
     },
+    // ── Wave 3 (appear 0.60–0.63): final reveal ──
     // 10: Anni June — small, right edge, enters from right
     FrameLayout {
         x_pct: 80.0,
@@ -176,7 +179,7 @@ static LAYOUTS: [FrameLayout; N] = [
         y_pct: 48.0,
         w: "clamp(200px, 24vw, 360px)",
         h: "clamp(160px, 22vh, 300px)",
-        appear_at: 0.66,
+        appear_at: 0.61,
         from_x: -90.0,
         from_y: -15.0,
         drift_x: 0.7,
@@ -189,7 +192,7 @@ static LAYOUTS: [FrameLayout; N] = [
         y_pct: 74.0,
         w: "clamp(140px, 18vw, 250px)",
         h: "clamp(110px, 16vh, 200px)",
-        appear_at: 0.72,
+        appear_at: 0.62,
         from_x: 15.0,
         from_y: 70.0,
         drift_x: -0.3,
@@ -202,7 +205,7 @@ static LAYOUTS: [FrameLayout; N] = [
         y_pct: 2.0,
         w: "clamp(190px, 24vw, 350px)",
         h: "clamp(150px, 21vh, 280px)",
-        appear_at: 0.80,
+        appear_at: 0.63,
         from_x: 0.0,
         from_y: -90.0,
         drift_x: 0.5,
