@@ -40,6 +40,7 @@ pub fn router() -> Router<AppState> {
         .route("/callback", get(discord_callback))
         .route("/me", get(get_me))
         .route("/logout", axum::routing::post(logout))
+        .route("/dev-login", get(dev_login))
 }
 
 // ─── Handlers ────────────────────────────────────────────────────
@@ -190,6 +191,51 @@ async fn logout(session: Session) -> StatusCode {
     StatusCode::OK
 }
 
+/// GET /api/auth/dev-login — dev-only: create a fake user with editor perms.
+/// Only works when DISCORD_CLIENT_ID is empty (i.e. no real OAuth configured).
+async fn dev_login(
+    State(state): State<AppState>,
+    session: Session,
+) -> Result<impl IntoResponse, StatusCode> {
+    // Guard: only allow when OAuth is not configured
+    if !state.discord_guild_id.is_empty() {
+        // If guild ID is set, OAuth is likely configured — reject
+        return Err(StatusCode::NOT_FOUND);
+    }
+
+    let dev_id = "dev-user-0";
+    let dev_username = "DevEditor";
+
+    // Upsert the dev user with can_edit = true (give them a fake editor role)
+    let fake_roles = serde_json::json!(["dev-editor-role"]);
+    sqlx::query(
+        "INSERT INTO users (discord_id, username, avatar_url, roles, last_login)
+         VALUES ($1, $2, NULL, $3, now())
+         ON CONFLICT (discord_id) DO UPDATE SET
+            username = EXCLUDED.username,
+            roles = EXCLUDED.roles,
+            last_login = now()",
+    )
+    .bind(dev_id)
+    .bind(dev_username)
+    .bind(&fake_roles)
+    .execute(&state.db)
+    .await
+    .map_err(|e| {
+        tracing::error!("Failed to upsert dev user: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    // Store in session
+    session
+        .insert(SESSION_USER_KEY, dev_id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    tracing::info!("Dev login: created session for {dev_username}");
+    Ok(Redirect::temporary(&format!("{}/wiki", state.frontend_url)))
+}
+
 // ─── Auth extractor ──────────────────────────────────────────────
 
 /// Extractor that reads session, looks up user, and checks editor role.
@@ -239,10 +285,16 @@ async fn lookup_user(state: &AppState, discord_id: &str) -> Result<UserInfo, Sta
     let user_roles: Vec<String> =
         serde_json::from_value(row.roles.clone()).unwrap_or_default();
 
-    let can_edit = state
-        .editor_role_ids
-        .iter()
-        .any(|role_id| user_roles.contains(role_id));
+    // In dev mode (no guild configured), grant edit to everyone.
+    // In production, check if user has any of the configured editor role IDs.
+    let can_edit = if state.editor_role_ids.is_empty() && state.discord_guild_id.is_empty() {
+        true
+    } else {
+        state
+            .editor_role_ids
+            .iter()
+            .any(|role_id| user_roles.contains(role_id))
+    };
 
     Ok(UserInfo {
         discord_id: row.discord_id,
