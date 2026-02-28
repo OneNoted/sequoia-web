@@ -28,179 +28,110 @@ struct FrameLayout {
     drift_x: f64,
     drift_y: f64,
     z: i32,
+    rot: f64,
 }
 
 static LAYOUTS: [FrameLayout; N] = [
-    // ── Wave 1 (appear 0.00–0.04): first burst ──
+    // ── Wave 1 (0.00–0.04): anchor pieces ──
+    // 0: Fruma Banner — LARGE hero, left anchor
     FrameLayout {
-        x_pct: 3.0,
-        y_pct: 8.0,
-        w: "clamp(280px, 38vw, 560px)",
-        h: "clamp(220px, 32vh, 440px)",
-        appear_at: 0.0,
-        from_x: -120.0,
-        from_y: 0.0,
-        drift_x: 0.8,
-        drift_y: -0.3,
-        z: 2,
+        x_pct: 2.0,  y_pct: 6.0,
+        w: "clamp(300px, 38vw, 560px)", h: "clamp(240px, 34vh, 450px)",
+        appear_at: 0.0, from_x: -140.0, from_y: 20.0,
+        drift_x: 0.6, drift_y: -0.2, z: 3, rot: -1.5,
     },
+    // 1: Nol Banner — medium, upper right
     FrameLayout {
-        x_pct: 58.0,
-        y_pct: 3.0,
-        w: "clamp(200px, 28vw, 400px)",
-        h: "clamp(160px, 24vh, 340px)",
-        appear_at: 0.01,
-        from_x: 100.0,
-        from_y: -30.0,
-        drift_x: -0.5,
-        drift_y: 0.4,
-        z: 3,
+        x_pct: 62.0, y_pct: 3.0,
+        w: "clamp(210px, 28vw, 400px)", h: "clamp(170px, 25vh, 340px)",
+        appear_at: 0.01, from_x: 100.0, from_y: -40.0,
+        drift_x: -0.4, drift_y: 0.3, z: 4, rot: 1.2,
     },
+    // 2: NoL Chibi Rush — small, center-left mid
     FrameLayout {
-        x_pct: 33.0,
-        y_pct: 58.0,
-        w: "clamp(150px, 20vw, 260px)",
-        h: "clamp(120px, 17vh, 220px)",
-        appear_at: 0.02,
-        from_x: 0.0,
-        from_y: 80.0,
-        drift_x: 0.3,
-        drift_y: -0.6,
-        z: 1,
+        x_pct: 30.0, y_pct: 52.0,
+        w: "clamp(150px, 19vw, 260px)", h: "clamp(120px, 17vh, 220px)",
+        appear_at: 0.02, from_x: -30.0, from_y: 70.0,
+        drift_x: 0.3, drift_y: -0.5, z: 2, rot: 2.0,
     },
+    // 3: Spirits Propaganda — medium, right mid
     FrameLayout {
-        x_pct: 66.0,
-        y_pct: 42.0,
-        w: "clamp(200px, 26vw, 380px)",
-        h: "clamp(170px, 24vh, 330px)",
-        appear_at: 0.03,
-        from_x: 90.0,
-        from_y: 20.0,
-        drift_x: -0.7,
-        drift_y: -0.2,
-        z: 4,
+        x_pct: 66.0, y_pct: 38.0,
+        w: "clamp(200px, 26vw, 380px)", h: "clamp(170px, 25vh, 330px)",
+        appear_at: 0.03, from_x: 80.0, from_y: 15.0,
+        drift_x: -0.5, drift_y: -0.2, z: 5, rot: -0.8,
     },
+    // 4: Cozy Aspec — small, bottom-left
     FrameLayout {
-        x_pct: 5.0,
-        y_pct: 62.0,
-        w: "clamp(150px, 18vw, 250px)",
-        h: "clamp(130px, 18vh, 230px)",
-        appear_at: 0.04,
-        from_x: -80.0,
-        from_y: 20.0,
-        drift_x: 0.5,
-        drift_y: -0.4,
-        z: 2,
+        x_pct: 4.0, y_pct: 58.0,
+        w: "clamp(150px, 18vw, 250px)", h: "clamp(130px, 18vh, 230px)",
+        appear_at: 0.04, from_x: -90.0, from_y: 30.0,
+        drift_x: 0.4, drift_y: -0.3, z: 2, rot: 1.8,
     },
-    // ── Wave 2 (appear 0.20–0.24): middle cluster ──
+    // ── Wave 2 (0.20–0.24): depth layer ──
+    // 5: Nolers II — LARGE, center, the keystone piece
     FrameLayout {
-        x_pct: 28.0,
-        y_pct: 22.0,
-        w: "clamp(260px, 35vw, 520px)",
-        h: "clamp(200px, 30vh, 420px)",
-        appear_at: 0.20,
-        from_x: 15.0,
-        from_y: -100.0,
-        drift_x: -0.3,
-        drift_y: 0.5,
-        z: 5,
+        x_pct: 28.0, y_pct: 18.0,
+        w: "clamp(280px, 36vw, 540px)", h: "clamp(220px, 32vh, 430px)",
+        appear_at: 0.20, from_x: 0.0, from_y: -110.0,
+        drift_x: -0.2, drift_y: 0.4, z: 6, rot: 0.6,
     },
+    // 6: Nolers III — small, far right accent
     FrameLayout {
-        x_pct: 78.0,
-        y_pct: 14.0,
-        w: "clamp(140px, 18vw, 240px)",
-        h: "clamp(120px, 16vh, 210px)",
-        appear_at: 0.21,
-        from_x: 70.0,
-        from_y: -25.0,
-        drift_x: -0.6,
-        drift_y: 0.3,
-        z: 3,
+        x_pct: 82.0, y_pct: 16.0,
+        w: "clamp(130px, 16vw, 220px)", h: "clamp(110px, 15vh, 190px)",
+        appear_at: 0.21, from_x: 60.0, from_y: -35.0,
+        drift_x: -0.5, drift_y: 0.2, z: 3, rot: -2.2,
     },
+    // 7: TCC Gloating — medium, left wall
     FrameLayout {
-        x_pct: 2.0,
-        y_pct: 34.0,
-        w: "clamp(230px, 30vw, 440px)",
-        h: "clamp(190px, 28vh, 380px)",
-        appear_at: 0.22,
-        from_x: -110.0,
-        from_y: 0.0,
-        drift_x: 0.6,
-        drift_y: 0.2,
-        z: 6,
+        x_pct: 1.0, y_pct: 32.0,
+        w: "clamp(220px, 28vw, 400px)", h: "clamp(180px, 26vh, 350px)",
+        appear_at: 0.22, from_x: -120.0, from_y: 0.0,
+        drift_x: 0.5, drift_y: 0.15, z: 7, rot: -0.5,
     },
+    // 8: Anni March — small, bottom center-right
     FrameLayout {
-        x_pct: 54.0,
-        y_pct: 68.0,
-        w: "clamp(150px, 19vw, 260px)",
-        h: "clamp(120px, 17vh, 220px)",
-        appear_at: 0.23,
-        from_x: 0.0,
-        from_y: 90.0,
-        drift_x: 0.2,
-        drift_y: -0.7,
-        z: 4,
+        x_pct: 50.0, y_pct: 68.0,
+        w: "clamp(140px, 18vw, 240px)", h: "clamp(115px, 16vh, 200px)",
+        appear_at: 0.23, from_x: 10.0, from_y: 80.0,
+        drift_x: 0.15, drift_y: -0.6, z: 4, rot: 1.4,
     },
+    // 9: Anni April — medium, top center
     FrameLayout {
-        x_pct: 44.0,
-        y_pct: 1.0,
-        w: "clamp(190px, 25vw, 360px)",
-        h: "clamp(160px, 22vh, 300px)",
-        appear_at: 0.24,
-        from_x: -20.0,
-        from_y: -80.0,
-        drift_x: 0.4,
-        drift_y: 0.6,
-        z: 5,
+        x_pct: 38.0, y_pct: 1.0,
+        w: "clamp(190px, 24vw, 350px)", h: "clamp(155px, 22vh, 290px)",
+        appear_at: 0.24, from_x: -15.0, from_y: -90.0,
+        drift_x: 0.3, drift_y: 0.5, z: 5, rot: -1.0,
     },
-    // ── Wave 3 (appear 0.40–0.43): final reveal ──
+    // ── Wave 3 (0.40–0.43): final constellation ──
+    // 10: Anni June — small, right edge
     FrameLayout {
-        x_pct: 80.0,
-        y_pct: 52.0,
-        w: "clamp(140px, 17vw, 240px)",
-        h: "clamp(120px, 16vh, 210px)",
-        appear_at: 0.40,
-        from_x: 60.0,
-        from_y: 30.0,
-        drift_x: -0.5,
-        drift_y: -0.3,
-        z: 3,
+        x_pct: 80.0, y_pct: 50.0,
+        w: "clamp(135px, 16vw, 230px)", h: "clamp(115px, 15vh, 200px)",
+        appear_at: 0.40, from_x: 55.0, from_y: 25.0,
+        drift_x: -0.4, drift_y: -0.25, z: 3, rot: 2.5,
     },
+    // 11: Anni July — medium, lower left
     FrameLayout {
-        x_pct: 14.0,
-        y_pct: 48.0,
-        w: "clamp(200px, 24vw, 360px)",
-        h: "clamp(160px, 22vh, 300px)",
-        appear_at: 0.41,
-        from_x: -90.0,
-        from_y: -15.0,
-        drift_x: 0.7,
-        drift_y: 0.4,
-        z: 7,
+        x_pct: 14.0, y_pct: 68.0,
+        w: "clamp(190px, 23vw, 340px)", h: "clamp(155px, 21vh, 280px)",
+        appear_at: 0.41, from_x: -80.0, from_y: 20.0,
+        drift_x: 0.6, drift_y: -0.3, z: 8, rot: 0.9,
     },
+    // 12: Anni October — small, bottom center
     FrameLayout {
-        x_pct: 42.0,
-        y_pct: 74.0,
-        w: "clamp(140px, 18vw, 250px)",
-        h: "clamp(110px, 16vh, 200px)",
-        appear_at: 0.42,
-        from_x: 15.0,
-        from_y: 70.0,
-        drift_x: -0.3,
-        drift_y: -0.5,
-        z: 6,
+        x_pct: 36.0, y_pct: 76.0,
+        w: "clamp(130px, 17vw, 230px)", h: "clamp(105px, 15vh, 190px)",
+        appear_at: 0.42, from_x: 20.0, from_y: 65.0,
+        drift_x: -0.2, drift_y: -0.4, z: 6, rot: -1.8,
     },
+    // 13: Anni November — medium, right lower
     FrameLayout {
-        x_pct: 18.0,
-        y_pct: 2.0,
-        w: "clamp(190px, 24vw, 350px)",
-        h: "clamp(150px, 21vh, 280px)",
-        appear_at: 0.43,
-        from_x: 0.0,
-        from_y: -90.0,
-        drift_x: 0.5,
-        drift_y: 0.3,
-        z: 8,
+        x_pct: 60.0, y_pct: 62.0,
+        w: "clamp(180px, 22vw, 320px)", h: "clamp(145px, 20vh, 260px)",
+        appear_at: 0.43, from_x: 40.0, from_y: 50.0,
+        drift_x: -0.3, drift_y: -0.35, z: 9, rot: 0.4,
     },
 ];
 
@@ -247,7 +178,6 @@ pub fn Showcase() -> impl IntoView {
                             started_clone.set(true);
                             observer.disconnect();
 
-                            // Kick off the rAF animation loop
                             let start_time: Rc<Cell<f64>> = Rc::new(Cell::new(-1.0));
                             let cb: Rc<Cell<Option<Closure<dyn FnMut(f64)>>>> =
                                 Rc::new(Cell::new(None));
@@ -265,7 +195,6 @@ pub fn Showcase() -> impl IntoView {
 
                                 if p < 1.0 {
                                     if let Some(win) = web_sys::window() {
-                                        // Safe: we only borrow to call rAF, then put it back
                                         let closure = cb_clone.take();
                                         if let Some(ref c) = closure {
                                             let _ = win.request_animation_frame(
@@ -303,6 +232,13 @@ pub fn Showcase() -> impl IntoView {
 
     let open = move |idx: usize| move |_| lightbox_idx.set(Some(idx));
 
+    // Heading opacity — fades in at start of animation
+    let heading_style = move || {
+        let p = progress.get();
+        let opacity = (p / 0.08).min(1.0);
+        format!("opacity:{opacity:.3}")
+    };
+
     view! {
         <section class="bg-deep">
             <Show
@@ -321,6 +257,10 @@ pub fn Showcase() -> impl IntoView {
                                                 alt=img.title
                                                 loading="lazy"
                                             />
+                                            <div class="showcase-caption">
+                                                <span class="showcase-caption-title">{img.title}</span>
+                                                <span class="showcase-caption-desc">{img.description}</span>
+                                            </div>
                                         </div>
                                     }
                                 })
@@ -330,6 +270,20 @@ pub fn Showcase() -> impl IntoView {
                 }
             >
                 <div node_ref=section_ref class="showcase-viewport">
+                    // Atmospheric overlays
+                    <div class="showcase-atmosphere" />
+                    <div class="showcase-vignette" />
+
+                    // Section heading
+                    <div class="showcase-heading" style=heading_style>
+                        <div class="showcase-heading-line" />
+                        <h2 class="font-display text-2xl sm:text-3xl text-gold-gradient tracking-[0.15em] uppercase">
+                            "Gallery"
+                        </h2>
+                        <div class="showcase-heading-line" />
+                    </div>
+
+                    // Image frames
                     {LAYOUTS
                         .iter()
                         .zip(GALLERY_IMAGES.iter())
@@ -340,21 +294,26 @@ pub fn Showcase() -> impl IntoView {
                                 let local =
                                     ((p - layout.appear_at) / FADE_RANGE).clamp(0.0, 1.0);
 
-                                let opacity = local;
-                                let mut dx = layout.from_x * (1.0 - local);
-                                let mut dy = layout.from_y * (1.0 - local);
-                                let scale = 0.85 + 0.15 * local;
+                                // Ease-out cubic for smoother deceleration
+                                let eased = 1.0 - (1.0 - local).powi(3);
+
+                                let opacity = eased;
+                                let mut dx = layout.from_x * (1.0 - eased);
+                                let mut dy = layout.from_y * (1.0 - eased);
+                                let scale = 0.8 + 0.2 * eased;
+                                let rot = layout.rot * eased;
 
                                 if local >= 1.0 {
                                     let extra = p - layout.appear_at - FADE_RANGE;
-                                    dx += layout.drift_x * extra * 10.0;
-                                    dy += layout.drift_y * extra * 10.0;
+                                    dx += layout.drift_x * extra * 8.0;
+                                    dy += layout.drift_y * extra * 8.0;
                                 }
 
                                 format!(
                                     "left:{x}%;top:{y}%;width:{w};height:{h};\
                                      opacity:{op:.3};\
-                                     transform:translate({dx:.1}px,{dy:.1}px) scale({s:.3});\
+                                     transform:translate({dx:.1}px,{dy:.1}px) \
+                                     rotate({rot:.2}deg) scale({s:.3});\
                                      z-index:{z}",
                                     x = layout.x_pct,
                                     y = layout.y_pct,
@@ -363,6 +322,7 @@ pub fn Showcase() -> impl IntoView {
                                     op = opacity,
                                     dx = dx,
                                     dy = dy,
+                                    rot = rot,
                                     s = scale,
                                     z = layout.z,
                                 )
@@ -375,6 +335,9 @@ pub fn Showcase() -> impl IntoView {
                                         alt=img.title
                                         loading="lazy"
                                     />
+                                    <div class="showcase-caption">
+                                        <span class="showcase-caption-title">{img.title}</span>
+                                    </div>
                                 </div>
                             }
                         })
