@@ -39,7 +39,7 @@ pub fn Showcase() -> impl IntoView {
                 <div node_ref=ref1>
                     <div
                         class=move || format!("showcase-item showcase-item-hero cursor-pointer {}",
-                            showcase_anim(vis1.get(), "animate-fade-in-up", ""))
+                            showcase_anim(vis1.get(), "animate-slide-in-left", ""))
                         on:click=open(0)
                     >
                         <img src=GALLERY_IMAGES[0].src alt=GALLERY_IMAGES[0].title class="showcase-img" loading="lazy" />
@@ -71,7 +71,7 @@ pub fn Showcase() -> impl IntoView {
                 <div node_ref=ref3>
                     <div
                         class=move || format!("showcase-item showcase-item-wide cursor-pointer {}",
-                            showcase_anim(vis3.get(), "animate-scale-in", ""))
+                            showcase_anim(vis3.get(), "animate-slide-in-right", ""))
                         on:click=open(2)
                     >
                         <img src=GALLERY_IMAGES[2].src alt=GALLERY_IMAGES[2].title class="showcase-img" loading="lazy" />
@@ -79,7 +79,7 @@ pub fn Showcase() -> impl IntoView {
                     </div>
                 </div>
 
-                // Group 4: Triple — staggered left/up/right
+                // Group 4: Triple — all from left, staggered
                 <div node_ref=ref4 class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-6">
                     <div
                         class=move || format!("showcase-item showcase-item-med cursor-pointer {}",
@@ -91,7 +91,7 @@ pub fn Showcase() -> impl IntoView {
                     </div>
                     <div
                         class=move || format!("showcase-item showcase-item-med cursor-pointer {}",
-                            showcase_anim(vis4.get(), "animate-fade-in-up", "delay-200"))
+                            showcase_anim(vis4.get(), "animate-slide-in-left", "delay-200"))
                         on:click=open(5)
                     >
                         <img src=GALLERY_IMAGES[5].src alt=GALLERY_IMAGES[5].title class="showcase-img" loading="lazy" />
@@ -99,7 +99,7 @@ pub fn Showcase() -> impl IntoView {
                     </div>
                     <div
                         class=move || format!("showcase-item showcase-item-med cursor-pointer {}",
-                            showcase_anim(vis4.get(), "animate-slide-in-right", "delay-400"))
+                            showcase_anim(vis4.get(), "animate-slide-in-left", "delay-400"))
                         on:click=open(6)
                     >
                         <img src=GALLERY_IMAGES[6].src alt=GALLERY_IMAGES[6].title class="showcase-img" loading="lazy" />
@@ -107,11 +107,11 @@ pub fn Showcase() -> impl IntoView {
                     </div>
                 </div>
 
-                // Group 5: Accent — centered
+                // Group 5: Accent — centered, from right
                 <div node_ref=ref5 class="flex justify-center">
                     <div
                         class=move || format!("showcase-item showcase-item-med w-full md:w-2/3 cursor-pointer {}",
-                            showcase_anim(vis5.get(), "animate-scale-in", ""))
+                            showcase_anim(vis5.get(), "animate-slide-in-right", ""))
                         on:click=open(7)
                     >
                         <img src=GALLERY_IMAGES[7].src alt=GALLERY_IMAGES[7].title class="showcase-img" loading="lazy" />
@@ -119,7 +119,7 @@ pub fn Showcase() -> impl IntoView {
                     </div>
                 </div>
 
-                // Group 6: Comics A — staggered left/up/right
+                // Group 6: Comics A — all from left, staggered
                 <div node_ref=ref6 class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-6">
                     <div
                         class=move || format!("showcase-item showcase-item-med cursor-pointer {}",
@@ -131,7 +131,7 @@ pub fn Showcase() -> impl IntoView {
                     </div>
                     <div
                         class=move || format!("showcase-item showcase-item-med cursor-pointer {}",
-                            showcase_anim(vis6.get(), "animate-fade-in-up", "delay-200"))
+                            showcase_anim(vis6.get(), "animate-slide-in-left", "delay-200"))
                         on:click=open(9)
                     >
                         <img src=GALLERY_IMAGES[9].src alt=GALLERY_IMAGES[9].title class="showcase-img" loading="lazy" />
@@ -139,7 +139,7 @@ pub fn Showcase() -> impl IntoView {
                     </div>
                     <div
                         class=move || format!("showcase-item showcase-item-med cursor-pointer {}",
-                            showcase_anim(vis6.get(), "animate-slide-in-right", "delay-400"))
+                            showcase_anim(vis6.get(), "animate-slide-in-left", "delay-400"))
                         on:click=open(10)
                     >
                         <img src=GALLERY_IMAGES[10].src alt=GALLERY_IMAGES[10].title class="showcase-img" loading="lazy" />
@@ -147,11 +147,11 @@ pub fn Showcase() -> impl IntoView {
                     </div>
                 </div>
 
-                // Group 7: Comics B — staggered left/up/right
+                // Group 7: Comics B — all from right, staggered
                 <div node_ref=ref7 class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-6">
                     <div
                         class=move || format!("showcase-item showcase-item-med cursor-pointer {}",
-                            showcase_anim(vis7.get(), "animate-slide-in-left", ""))
+                            showcase_anim(vis7.get(), "animate-slide-in-right", ""))
                         on:click=open(11)
                     >
                         <img src=GALLERY_IMAGES[11].src alt=GALLERY_IMAGES[11].title class="showcase-img" loading="lazy" />
@@ -159,7 +159,7 @@ pub fn Showcase() -> impl IntoView {
                     </div>
                     <div
                         class=move || format!("showcase-item showcase-item-med cursor-pointer {}",
-                            showcase_anim(vis7.get(), "animate-fade-in-up", "delay-200"))
+                            showcase_anim(vis7.get(), "animate-slide-in-right", "delay-200"))
                         on:click=open(12)
                     >
                         <img src=GALLERY_IMAGES[12].src alt=GALLERY_IMAGES[12].title class="showcase-img" loading="lazy" />
