@@ -28,6 +28,7 @@ pub fn LoginGate() -> impl IntoView {
                     <div class="flex flex-col gap-2">
                         <a
                             href=login_url()
+                            rel="external"
                             class="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg font-display text-sm tracking-wide text-white transition-all hover:brightness-110"
                             style="background: #5865F2"
                         >
@@ -41,6 +42,7 @@ pub fn LoginGate() -> impl IntoView {
                         // Dev login — only works when server has no OAuth configured
                         <a
                             href="/api/auth/dev-login"
+                            rel="external"
                             class="inline-flex items-center justify-center gap-2 px-5 py-2 rounded-lg font-display text-xs tracking-wide text-text-dim border border-border-subtle hover:text-text-secondary hover:border-border-accent transition-colors"
                         >
                             "Dev Login (no OAuth)"

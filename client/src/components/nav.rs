@@ -79,6 +79,7 @@ pub fn Nav() -> impl IntoView {
                                     view! {
                                         <a
                                             href="/api/auth/discord"
+                                            rel="external"
                                             class="text-xs font-display tracking-wide text-gold/70 hover:text-gold transition-colors uppercase ml-2"
                                         >
                                             "Login"
