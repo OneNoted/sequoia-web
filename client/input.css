@@ -611,8 +611,7 @@
    ═══════════════════════════════════════════════════════════════════ */
 
 .showcase-viewport {
-  position: sticky;
-  top: 0;
+  position: relative;
   height: 100vh;
   height: 100dvh;
   overflow: hidden;
