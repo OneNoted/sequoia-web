@@ -1002,16 +1002,132 @@
 }
 
 /* ═══════════════════════════════════════════════════════════════════
-   ITEM RARITY COLORS
+   ITEM DATABASE — rarity system & card effects
    ═══════════════════════════════════════════════════════════════════ */
 
-.item-common    { --rarity: #e2e8f0; }
-.item-set       { --rarity: #55ff55; }
-.item-unique    { --rarity: #ffff55; }
-.item-rare      { --rarity: #ff55ff; }
-.item-legendary { --rarity: #55ffff; }
-.item-fabled    { --rarity: #ff5555; }
-.item-mythic    { --rarity: #aa00aa; }
+.item-common    { --rarity: #e2e8f0; --rarity-glow: rgba(226,232,240,0.08); }
+.item-set       { --rarity: #55ff55; --rarity-glow: rgba(85,255,85,0.10); }
+.item-unique    { --rarity: #ffff55; --rarity-glow: rgba(255,255,85,0.10); }
+.item-rare      { --rarity: #ff55ff; --rarity-glow: rgba(255,85,255,0.10); }
+.item-legendary { --rarity: #55ffff; --rarity-glow: rgba(85,255,255,0.10); }
+.item-fabled    { --rarity: #ff5555; --rarity-glow: rgba(255,85,85,0.10); }
+.item-mythic    { --rarity: #aa00aa; --rarity-glow: rgba(170,0,170,0.12); }
+
+/* Item card hover — rarity-colored border glow */
+.item-card {
+  position: relative;
+  transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+              box-shadow 0.3s ease,
+              border-color 0.3s ease;
+}
+
+.item-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 20px rgba(0,0,0,0.3), 0 0 16px var(--rarity-glow, rgba(0,0,0,0));
+  border-color: color-mix(in srgb, var(--rarity, #282c3e) 35%, transparent);
+}
+
+/* Icon slot — dark recessed container for item icon */
+.item-icon-slot {
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(12, 14, 23, 0.6);
+  border: 1px solid rgba(40, 44, 62, 0.4);
+  border-radius: 6px;
+  box-shadow: inset 1px 1px 0 rgba(0,0,0,0.2), inset -1px -1px 0 rgba(255,255,255,0.02);
+}
+
+/* Expand transition for item details */
+.item-details-expand {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.item-details-expand.is-expanded {
+  grid-template-rows: 1fr;
+}
+.item-details-inner {
+  overflow: hidden;
+}
+
+/* Tab indicator bar */
+.tab-indicator {
+  position: absolute;
+  bottom: 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, #f5c542, transparent);
+  transition: left 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+              width 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Search input glow on focus */
+.search-input-glow:focus {
+  box-shadow: 0 0 0 1px rgba(245,197,66,0.2), 0 0 12px rgba(245,197,66,0.06);
+}
+
+/* Element badge — used for aspect and damage type badges */
+.element-badge {
+  position: relative;
+  overflow: hidden;
+}
+.element-badge::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  background: radial-gradient(circle at center, var(--rarity-glow, transparent) 0%, transparent 70%);
+  transition: opacity 0.25s ease;
+}
+.element-badge:hover::before {
+  opacity: 1;
+}
+
+/* Dungeon card header accent */
+.dungeon-header-line {
+  height: 1px;
+  flex: 1;
+  background: linear-gradient(to right, rgba(245,197,66,0.2), transparent);
+}
+
+/* Skeleton shimmer for loading states */
+@keyframes item-skeleton-pulse {
+  0%, 100% { opacity: 0.4; }
+  50% { opacity: 0.7; }
+}
+
+.item-skeleton {
+  background: linear-gradient(90deg, #1a1d2a 0%, #232738 50%, #1a1d2a 100%);
+  background-size: 400px 100%;
+  animation: lazy-shimmer 1.8s ease-in-out infinite;
+  border-radius: 8px;
+}
+
+/* Mythic card special pulse */
+.item-mythic .item-card {
+  animation: mythic-border-pulse 4s ease-in-out infinite;
+}
+
+@keyframes mythic-border-pulse {
+  0%, 100% { border-left-color: #aa00aa; }
+  50% { border-left-color: #dd44dd; }
+}
+
+/* Stat bar for identification ranges */
+.stat-bar {
+  height: 3px;
+  border-radius: 1.5px;
+  background: rgba(40, 44, 62, 0.6);
+  overflow: hidden;
+}
+.stat-bar-fill {
+  height: 100%;
+  border-radius: 1.5px;
+  transition: width 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+}
 
 /* ═══════════════════════════════════════════════════════════════════
    REDUCED MOTION

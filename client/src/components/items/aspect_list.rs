@@ -19,6 +19,15 @@ fn rarity_color(rarity: &str) -> &'static str {
     }
 }
 
+fn rarity_bg(rarity: &str) -> &'static str {
+    match rarity {
+        "Mythic" => "rgba(170,0,170,0.06)",
+        "Fabled" => "rgba(255,85,85,0.06)",
+        "Legendary" => "rgba(85,255,255,0.06)",
+        _ => "rgba(154,149,144,0.04)",
+    }
+}
+
 #[component]
 pub fn AspectList() -> impl IntoView {
     let rarity_filter = RwSignal::new(None::<String>);
@@ -36,31 +45,42 @@ pub fn AspectList() -> impl IntoView {
 
     view! {
         <div>
+            // Intro text
+            <p class="text-xs text-text-dim mb-4 leading-relaxed max-w-xl">
+                "Aspects are rare loot drops from Wynncraft raids. Filter by rarity to find specific aspect pools."
+            </p>
+
             // Rarity filter buttons
             <div class="flex gap-2 mb-6">
-                {["All", "Mythic", "Fabled", "Legendary"].into_iter().map(|label| {
+                {[("All", None), ("Mythic", Some("Mythic")), ("Fabled", Some("Fabled")), ("Legendary", Some("Legendary"))].into_iter().map(|(label, filter_val)| {
                     let is_active = move || {
-                        match rarity_filter.get().as_deref() {
-                            None => label == "All",
-                            Some(r) => r == label,
-                        }
+                        rarity_filter.get().as_deref() == filter_val
+                    };
+                    let btn_color = match label {
+                        "Mythic" => "#aa00aa",
+                        "Fabled" => "#ff5555",
+                        "Legendary" => "#55ffff",
+                        _ => "#f5c542",
                     };
                     view! {
                         <button
                             class=move || {
-                                let base = "px-3 py-1.5 text-xs font-display tracking-wider uppercase rounded border transition-colors";
+                                let base = "px-3.5 py-1.5 text-[0.65rem] font-display tracking-widest uppercase rounded-lg border transition-all duration-200";
                                 if is_active() {
-                                    format!("{base} bg-gold/10 text-gold border-gold/30")
+                                    format!("{base} border-current/30")
                                 } else {
                                     format!("{base} bg-transparent text-text-dim border-border-subtle hover:text-text-secondary hover:border-border-accent")
                                 }
                             }
-                            on:click=move |_| {
-                                if label == "All" {
-                                    rarity_filter.set(None);
+                            style=move || {
+                                if is_active() {
+                                    format!("color: {btn_color}; background: {btn_color}12; border-color: {btn_color}30")
                                 } else {
-                                    rarity_filter.set(Some(label.to_string()));
+                                    String::new()
                                 }
+                            }
+                            on:click=move |_| {
+                                rarity_filter.set(filter_val.map(|s| s.to_string()));
                             }
                         >
                             {label}
@@ -70,7 +90,11 @@ pub fn AspectList() -> impl IntoView {
             </div>
 
             <Suspense fallback=|| view! {
-                <div class="text-text-dim text-sm py-8 text-center">"Loading aspects..."</div>
+                <div class="space-y-4">
+                    {(0..4).map(|_| view! {
+                        <div class="item-skeleton h-24"></div>
+                    }).collect::<Vec<_>>()}
+                </div>
             }>
                 {move || Suspend::new(async move {
                     let result = aspects.await;
@@ -93,32 +117,42 @@ pub fn AspectList() -> impl IntoView {
 
                             if grouped.is_empty() {
                                 return view! {
-                                    <p class="text-text-secondary text-sm py-8 text-center">
-                                        "No aspects found."
-                                    </p>
+                                    <div class="flex flex-col items-center py-16">
+                                        <p class="text-text-secondary text-sm">
+                                            "No aspects found for this filter."
+                                        </p>
+                                    </div>
                                 }.into_any();
                             }
 
                             view! {
-                                <div class="space-y-6">
+                                <div class="space-y-4">
                                     {grouped.into_iter().map(|(code, full_name, dungeon_aspects)| {
+                                        let aspect_count = dungeon_aspects.len();
                                         view! {
-                                            <div class="bg-surface rounded-lg border border-border-subtle p-4">
-                                                <div class="flex items-center gap-2 mb-3">
-                                                    <span class="font-display text-xs text-gold tracking-wider uppercase">
+                                            <div class="bg-surface rounded-lg border border-border-subtle overflow-hidden">
+                                                // Dungeon header
+                                                <div class="px-4 py-3 flex items-center gap-3 border-b border-border-subtle/50">
+                                                    <span class="font-display text-[0.7rem] text-gold tracking-widest">
                                                         {code.clone()}
                                                     </span>
-                                                    <span class="text-xs text-text-dim">
+                                                    <div class="dungeon-header-line"></div>
+                                                    <span class="text-[0.65rem] text-text-dim">
                                                         {full_name}
                                                     </span>
+                                                    <span class="text-[0.55rem] font-mono text-text-dim ml-auto">
+                                                        {format!("{aspect_count}")}
+                                                    </span>
                                                 </div>
-                                                <div class="flex flex-wrap gap-2">
+                                                // Aspect badges
+                                                <div class="px-4 py-3 flex flex-wrap gap-1.5">
                                                     {dungeon_aspects.into_iter().map(|(name, rarity)| {
                                                         let color = rarity_color(&rarity);
+                                                        let bg = rarity_bg(&rarity);
                                                         view! {
                                                             <span
-                                                                class="inline-block text-xs px-2 py-1 rounded font-display tracking-wide"
-                                                                style=format!("color: {color}; background: {color}12; border: 1px solid {color}30")
+                                                                class="inline-block text-[0.7rem] px-2.5 py-1 rounded-md font-display tracking-wide transition-colors duration-150 hover:brightness-125"
+                                                                style=format!("color: {color}; background: {bg}; border: 1px solid {color}20")
                                                             >
                                                                 {name}
                                                             </span>
@@ -133,7 +167,10 @@ pub fn AspectList() -> impl IntoView {
                         }
                         Err(e) => {
                             view! {
-                                <p class="text-nether text-sm">{format!("Error: {e}")}</p>
+                                <div class="flex items-center gap-2 py-4 px-4 bg-nether/5 border border-nether/20 rounded-lg">
+                                    <span class="text-nether text-sm font-mono">"!"</span>
+                                    <p class="text-nether/80 text-sm">{format!("{e}")}</p>
+                                </div>
                             }.into_any()
                         }
                     }

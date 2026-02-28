@@ -18,46 +18,61 @@ pub fn ItemsPage() -> impl IntoView {
 
     view! {
         <div class="pt-14 min-h-screen">
-            <div class="max-w-7xl mx-auto px-4 sm:px-6 py-8">
+            // Atmospheric background glow
+            <div class="pointer-events-none fixed inset-0 z-0"
+                style="background: radial-gradient(ellipse 60% 30% at 50% 0%, rgba(245,197,66,0.025) 0%, transparent 70%)"
+            ></div>
+
+            <div class="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 py-8">
                 // Header
-                <div class="flex items-center gap-4 mb-6">
-                    <h1 class="font-display text-xl sm:text-2xl text-gold-gradient tracking-wide">
-                        "GAME DATABASE"
-                    </h1>
+                <div class="mb-8">
+                    <div class="flex items-center gap-4 mb-1">
+                        <div class="h-px flex-1 max-w-16 bg-gradient-to-r from-transparent to-gold/20"></div>
+                        <h1 class="font-display text-xl sm:text-2xl text-gold-gradient tracking-widest">
+                            "GAME DATABASE"
+                        </h1>
+                        <div class="h-px flex-1 max-w-16 bg-gradient-to-l from-transparent to-gold/20"></div>
+                    </div>
+                    <p class="text-center text-xs text-text-dim tracking-wide">
+                        "Browse Wynncraft items and raid aspect pools"
+                    </p>
                 </div>
 
-                // Tabs
-                <div class="flex gap-1 mb-6">
+                // Tab bar
+                <div class="relative flex gap-0 mb-8 border-b border-border-subtle">
                     <button
                         class=move || {
-                            let base = "px-4 py-2 text-xs font-display tracking-wider uppercase rounded-t border border-b-0 transition-colors";
+                            let base = "relative px-6 py-3 text-xs font-display tracking-widest uppercase transition-colors duration-200";
                             if active_tab.get() == "items" {
-                                format!("{base} bg-surface text-gold border-border-accent")
+                                format!("{base} text-gold")
                             } else {
-                                format!("{base} bg-transparent text-text-dim border-transparent hover:text-text-secondary")
+                                format!("{base} text-text-dim hover:text-text-secondary")
                             }
                         }
                         on:click=move |_| active_tab.set("items")
                     >
                         "Items"
+                        <Show when=move || active_tab.get() == "items">
+                            <div class="absolute bottom-0 left-2 right-2 h-[2px] bg-gradient-to-r from-transparent via-gold to-transparent"></div>
+                        </Show>
                     </button>
                     <button
                         class=move || {
-                            let base = "px-4 py-2 text-xs font-display tracking-wider uppercase rounded-t border border-b-0 transition-colors";
+                            let base = "relative px-6 py-3 text-xs font-display tracking-widest uppercase transition-colors duration-200";
                             if active_tab.get() == "aspects" {
-                                format!("{base} bg-surface text-gold border-border-accent")
+                                format!("{base} text-gold")
                             } else {
-                                format!("{base} bg-transparent text-text-dim border-transparent hover:text-text-secondary")
+                                format!("{base} text-text-dim hover:text-text-secondary")
                             }
                         }
                         on:click=move |_| active_tab.set("aspects")
                     >
                         "Aspects"
+                        <Show when=move || active_tab.get() == "aspects">
+                            <div class="absolute bottom-0 left-2 right-2 h-[2px] bg-gradient-to-r from-transparent via-gold to-transparent"></div>
+                        </Show>
                     </button>
                 </div>
-
-                // Divider
-                <div class="divider-gold mb-6"></div>
 
                 // Tab content
                 <Show when=move || active_tab.get() == "items">
@@ -117,10 +132,12 @@ fn ItemSearchPanel() -> impl IntoView {
                 on_search=do_search
             />
 
-            // Loading state
+            // Loading state — skeleton cards
             <Show when=move || loading.get()>
-                <div class="text-text-dim text-sm py-8 text-center animate-fade-in">
-                    "Searching items..."
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 animate-fade-in">
+                    {(0..6).map(|_| view! {
+                        <div class="item-skeleton h-16"></div>
+                    }).collect::<Vec<_>>()}
                 </div>
             </Show>
 
@@ -130,35 +147,48 @@ fn ItemSearchPanel() -> impl IntoView {
                 match res {
                     None => {
                         view! {
-                            <p class="text-text-dim text-sm py-8 text-center">
-                                "Search for items using the filters above."
-                            </p>
+                            <div class="flex flex-col items-center py-16 animate-fade-in">
+                                <div class="text-2xl mb-3 opacity-20 font-display">"?"</div>
+                                <p class="text-text-dim text-sm">
+                                    "Search for items using the filters above"
+                                </p>
+                            </div>
                         }.into_any()
                     }
                     Some(Ok(items)) if items.is_empty() => {
                         view! {
-                            <p class="text-text-secondary text-sm py-8 text-center">
-                                "No items found matching your search."
-                            </p>
+                            <div class="flex flex-col items-center py-16 animate-fade-in">
+                                <div class="text-2xl mb-3 opacity-20 font-display">"0"</div>
+                                <p class="text-text-secondary text-sm">
+                                    "No items found matching your search"
+                                </p>
+                            </div>
                         }.into_any()
                     }
                     Some(Ok(items)) => {
+                        let count = items.len();
                         view! {
-                            <div class="mb-4">
-                                <span class="text-xs text-text-dim">
-                                    {format!("{} result{}", items.len(), if items.len() == 1 { "" } else { "s" })}
-                                </span>
-                            </div>
-                            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-                                {items.into_iter().map(|item| {
-                                    view! { <ItemCard item=item /> }
-                                }).collect::<Vec<_>>()}
+                            <div class="animate-fade-in">
+                                <div class="flex items-center gap-3 mb-4">
+                                    <span class="text-xs font-mono text-text-dim">
+                                        {format!("{count} result{}", if count == 1 { "" } else { "s" })}
+                                    </span>
+                                    <div class="h-px flex-1 bg-border-subtle"></div>
+                                </div>
+                                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                                    {items.into_iter().map(|item| {
+                                        view! { <ItemCard item=item /> }
+                                    }).collect::<Vec<_>>()}
+                                </div>
                             </div>
                         }.into_any()
                     }
                     Some(Err(e)) => {
                         view! {
-                            <p class="text-nether text-sm py-4">{format!("Error: {e}")}</p>
+                            <div class="flex items-center gap-2 py-4 px-4 bg-nether/5 border border-nether/20 rounded-lg animate-fade-in">
+                                <span class="text-nether text-sm font-mono">"!"</span>
+                                <p class="text-nether/80 text-sm">{format!("{e}")}</p>
+                            </div>
                         }.into_any()
                     }
                 }

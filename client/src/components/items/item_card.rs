@@ -45,23 +45,19 @@ fn resolve_icon(data: &serde_json::Value) -> Option<String> {
             let item_type = data.get("type").and_then(|v| v.as_str()).unwrap_or("");
 
             if item_type.eq_ignore_ascii_case("armour") {
-                // Armor uses local textures: "chestplate.diamond" → "/images/wynn/armor/chestplate/diamond_chestplate.png"
                 let (slot, material) = name.split_once('.')?;
                 let slot_lower = slot.to_lowercase();
                 Some(format!("/images/wynn/armor/{slot_lower}/{material}_{slot_lower}.png"))
             } else {
-                // Weapons, accessories, etc. use Wynncraft CDN pre-rendered model images
                 Some(format!("https://cdn.wynncraft.com/nextgen/itemguide/3.3/{name}.webp"))
             }
         }
         "legacy" => {
-            // Legacy format: value is a string like "441:0" → CDN path "441_0.webp"
             let value = icon.get("value").and_then(|v| v.as_str())?;
             let cdn_name = value.replace(':', "_");
             Some(format!("https://cdn.wynncraft.com/nextgen/itemguide/3.3/{cdn_name}.webp"))
         }
         "skin" => {
-            // Skin format: value is a texture hash → mc-heads.net renders the head
             let hash = icon.get("value").and_then(|v| v.as_str())?;
             Some(format!("https://mc-heads.net/head/{hash}"))
         }
@@ -95,36 +91,38 @@ pub fn ItemCard(item: WynnItemSummary) -> impl IntoView {
 
     view! {
         <div
-            class=format!("bg-surface rounded-lg border-l-4 border border-border-subtle cursor-pointer transition-all duration-200 hover:bg-surface-hover {cls}")
-            style=format!("border-left-color: {color}")
+            class=format!("item-card bg-surface rounded-lg border border-border-subtle cursor-pointer overflow-hidden {cls}")
+            style=format!("border-left: 3px solid {color}")
             on:click=move |_| expanded.update(|v| *v = !*v)
         >
+            // Collapsed header
             <div class="p-3 flex items-center gap-3">
-                // Icon
+                // Icon in recessed slot
                 {icon_path.clone().map(|path| {
-                    // Local textures (armor) are 16x16 pixel art and need pixelated rendering
                     let is_local = path.starts_with('/');
                     let img_style = if is_local { "image-rendering: pixelated" } else { "" };
                     view! {
-                        <img
-                            src=path
-                            alt=""
-                            class="w-8 h-8 flex-shrink-0 object-contain"
-                            style=img_style
-                            loading="lazy"
-                            on:error=|ev| {
-                                if let Some(target) = ev.target() {
-                                    use wasm_bindgen::JsCast;
-                                    if let Ok(el) = target.dyn_into::<web_sys::HtmlElement>() {
-                                        let _ = el.style().set_property("display", "none");
+                        <div class="item-icon-slot">
+                            <img
+                                src=path
+                                alt=""
+                                class="w-7 h-7 object-contain"
+                                style=img_style
+                                loading="lazy"
+                                on:error=|ev| {
+                                    if let Some(target) = ev.target() {
+                                        use wasm_bindgen::JsCast;
+                                        if let Ok(el) = target.dyn_into::<web_sys::HtmlElement>() {
+                                            let _ = el.style().set_property("display", "none");
+                                        }
                                     }
                                 }
-                            }
-                        />
+                            />
+                        </div>
                     }
                 })}
 
-                // Name + type
+                // Name + sub info
                 <div class="min-w-0 flex-1">
                     <div
                         class="font-display text-sm tracking-wide truncate"
@@ -132,21 +130,29 @@ pub fn ItemCard(item: WynnItemSummary) -> impl IntoView {
                     >
                         {display_name}
                     </div>
-                    <div class="text-xs text-text-dim flex items-center gap-2">
+                    <div class="text-[0.65rem] text-text-dim flex items-center gap-2 mt-0.5">
                         <span class="capitalize">{sub_type_display}</span>
                         <Show when=move || has_level>
-                            <span class="text-text-dim">{format!("Lv. {level_display}")}</span>
+                            <span class="font-mono text-text-dim">{format!("Lv. {level_display}")}</span>
                         </Show>
                     </div>
                 </div>
 
-                // Rarity badge
-                <span
-                    class="text-[0.6rem] font-display tracking-wider uppercase px-1.5 py-0.5 rounded flex-shrink-0"
-                    style=format!("color: {color}; background: {color}15; border: 1px solid {color}30")
-                >
-                    {rarity_str.clone()}
-                </span>
+                // Rarity badge + expand indicator
+                <div class="flex items-center gap-2 flex-shrink-0">
+                    <span
+                        class="text-[0.55rem] font-display tracking-widest uppercase px-2 py-0.5 rounded-sm"
+                        style=format!("color: {color}; background: {color}12; border: 1px solid {color}25")
+                    >
+                        {rarity_str.clone()}
+                    </span>
+                    <span
+                        class="text-[0.6rem] text-text-dim transition-transform duration-200"
+                        style=move || if expanded.get() { "transform: rotate(180deg)" } else { "" }
+                    >
+                        "▾"
+                    </span>
+                </div>
             </div>
 
             // Expanded details
@@ -157,7 +163,7 @@ pub fn ItemCard(item: WynnItemSummary) -> impl IntoView {
     }
 }
 
-/// Convert camelCase key to readable label, e.g. "rawMainAttackDamage" → "Raw Main Attack Damage"
+/// Convert camelCase key to readable label, e.g. "rawMainAttackDamage" -> "Raw Main Attack Damage"
 fn camel_to_label(key: &str) -> String {
     key.chars()
         .enumerate()
@@ -196,7 +202,7 @@ fn ItemDetails(data: serde_json::Value, color: String) -> impl IntoView {
     let attack_speed = data.get("attackSpeed").and_then(|v| v.as_str()).map(format_attack_speed).map(String::from);
     let powder_slots = data.get("powderSlots").and_then(|v| v.as_i64()).filter(|&v| v > 0);
 
-    // Requirements line items
+    // Requirements
     let req_entries: Vec<(String, String)> = if let Some(reqs) = requirements {
         let mut entries = Vec::new();
         if let Some(cls) = reqs.get("classRequirement").and_then(|v| v.as_str()) {
@@ -223,36 +229,36 @@ fn ItemDetails(data: serde_json::Value, color: String) -> impl IntoView {
     };
 
     // Base stats (damage + defence)
-    let base_entries: Vec<(String, String)> = if let Some(base) = base {
+    let base_entries: Vec<(String, String, &str)> = if let Some(base) = base {
         let mut entries = Vec::new();
         let damage_types = [
-            ("baseDamage", "Neutral Damage"),
-            ("baseEarthDamage", "Earth Damage"),
-            ("baseThunderDamage", "Thunder Damage"),
-            ("baseWaterDamage", "Water Damage"),
-            ("baseFireDamage", "Fire Damage"),
-            ("baseAirDamage", "Air Damage"),
+            ("baseDamage", "Neutral Damage", "#9a9590"),
+            ("baseEarthDamage", "Earth Damage", "#55ff55"),
+            ("baseThunderDamage", "Thunder Damage", "#ffff55"),
+            ("baseWaterDamage", "Water Damage", "#55ffff"),
+            ("baseFireDamage", "Fire Damage", "#ff5555"),
+            ("baseAirDamage", "Air Damage", "#e2e8f0"),
         ];
-        for (key, label) in damage_types {
+        for (key, label, elem_color) in damage_types {
             if let Some(range) = format_stat_range(base, key) {
                 if range != "0" && range != "0-0" {
-                    entries.push((label.to_string(), range));
+                    entries.push((label.to_string(), range, elem_color));
                 }
             }
         }
 
         let defence_types = [
-            ("baseHealth", "Health"),
-            ("baseEarthDefence", "Earth Def"),
-            ("baseThunderDefence", "Thunder Def"),
-            ("baseWaterDefence", "Water Def"),
-            ("baseFireDefence", "Fire Def"),
-            ("baseAirDefence", "Air Def"),
+            ("baseHealth", "Health", "#ff5555"),
+            ("baseEarthDefence", "Earth Def", "#55ff55"),
+            ("baseThunderDefence", "Thunder Def", "#ffff55"),
+            ("baseWaterDefence", "Water Def", "#55ffff"),
+            ("baseFireDefence", "Fire Def", "#ff5555"),
+            ("baseAirDefence", "Air Def", "#e2e8f0"),
         ];
-        for (key, label) in defence_types {
+        for (key, label, elem_color) in defence_types {
             if let Some(val) = base.get(key).and_then(|v| v.as_i64()) {
                 if val != 0 {
-                    entries.push((label.to_string(), format!("{val}")));
+                    entries.push((label.to_string(), format!("{val}"), elem_color));
                 }
             }
         }
@@ -266,7 +272,6 @@ fn ItemDetails(data: serde_json::Value, color: String) -> impl IntoView {
         if let Some(obj) = ids.as_object() {
             obj.iter()
                 .filter_map(|(key, val)| {
-                    // Some IDs are fixed values (just a number), others are min/max objects
                     let (min, max) = if val.is_object() {
                         let min = val.get("min").and_then(|v| v.as_i64()).unwrap_or(0);
                         let max = val.get("max").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -312,20 +317,27 @@ fn ItemDetails(data: serde_json::Value, color: String) -> impl IntoView {
         let l = label.clone();
         let v = value.clone();
         view! {
-            <div class="flex justify-between text-xs">
-                <span class="text-text-secondary">{l}</span>
-                <span class="text-text-primary font-mono">{v}</span>
+            <div class="flex justify-between text-xs py-0.5">
+                <span class="text-text-dim">{l}</span>
+                <span class="text-text-primary font-mono text-[0.7rem]">{v}</span>
             </div>
         }
     }).collect::<Vec<_>>();
 
-    let base_views = base_entries.iter().map(|(label, value)| {
+    let base_views = base_entries.iter().map(|(label, value, elem_color)| {
         let l = label.clone();
         let v = value.clone();
+        let ec = *elem_color;
         view! {
-            <div class="flex justify-between text-xs">
-                <span class="text-text-secondary">{l}</span>
-                <span class="text-text-primary font-mono">{v}</span>
+            <div class="flex justify-between text-xs py-0.5 items-center">
+                <span class="flex items-center gap-1.5">
+                    <span
+                        class="w-1.5 h-1.5 rounded-full flex-shrink-0"
+                        style=format!("background: {ec}")
+                    ></span>
+                    <span class="text-text-secondary">{l}</span>
+                </span>
+                <span class="font-mono text-[0.7rem] text-text-primary">{v}</span>
             </div>
         }
     }).collect::<Vec<_>>();
@@ -334,15 +346,18 @@ fn ItemDetails(data: serde_json::Value, color: String) -> impl IntoView {
         let n = name.clone();
         let is_positive = *max > 0;
         let range = if min == max {
-            format!("{min}")
+            if is_positive { format!("+{min}") } else { format!("{min}") }
         } else {
             format!("{min} to {max}")
         };
-        let text_color = if is_positive { "color: #7dde6f" } else { "color: #e05252" };
+        let text_color = if is_positive { "#7dde6f" } else { "#e05252" };
+        let prefix = if is_positive { "+" } else { "" };
         view! {
-            <div class="flex justify-between text-xs">
-                <span class="text-text-secondary">{n}</span>
-                <span class="font-mono" style=text_color>{range}</span>
+            <div class="flex justify-between text-xs py-0.5">
+                <span class="text-text-dim">{n}</span>
+                <span class="font-mono text-[0.7rem]" style=format!("color: {text_color}")>
+                    {if min == max { range } else { format!("{prefix}{range}") }}
+                </span>
             </div>
         }
     }).collect::<Vec<_>>();
@@ -352,8 +367,8 @@ fn ItemDetails(data: serde_json::Value, color: String) -> impl IntoView {
         let c = color.clone();
         view! {
             <span
-                class="inline-block text-[0.65rem] px-1.5 py-0.5 rounded mr-1 mb-1"
-                style=format!("color: {c}; background: {c}15; border: 1px solid {c}30")
+                class="inline-block text-[0.6rem] px-2 py-0.5 rounded-sm mr-1 mb-1 font-display tracking-wide"
+                style=format!("color: {c}; background: {c}10; border: 1px solid {c}20")
             >
                 {id}
             </span>
@@ -361,15 +376,15 @@ fn ItemDetails(data: serde_json::Value, color: String) -> impl IntoView {
     }).collect::<Vec<_>>();
 
     view! {
-        <div class="px-3 pb-3 border-t border-border-subtle pt-2 space-y-2 animate-fade-in">
-            // Attack speed + powder slots header
+        <div class="px-3 pb-3 border-t border-border-subtle/50 pt-2 space-y-2.5 animate-fade-in">
+            // Attack speed + powder slots
             <Show when=move || has_attack_speed || has_powder>
-                <div class="flex items-center gap-3 text-xs text-text-secondary">
+                <div class="flex items-center gap-3 text-xs">
                     {attack_speed.clone().map(|spd| view! {
-                        <span class="font-mono">{spd}</span>
+                        <span class="font-mono text-text-secondary text-[0.7rem]">{spd}</span>
                     })}
                     {powder_slots.map(|n| view! {
-                        <span class="text-text-dim">{format!("[{n} Powder Slots]")}</span>
+                        <span class="text-text-dim text-[0.65rem]">{format!("[{n} Powder Slots]")}</span>
                     })}
                 </div>
             </Show>
@@ -377,8 +392,9 @@ fn ItemDetails(data: serde_json::Value, color: String) -> impl IntoView {
             // Requirements
             <Show when=move || has_reqs>
                 <div>
-                    <div class="text-[0.6rem] font-display text-text-dim tracking-wider uppercase mb-1">
-                        "Requirements"
+                    <div class="flex items-center gap-2 mb-1">
+                        <span class="text-[0.55rem] font-display text-text-dim tracking-widest uppercase">"Requirements"</span>
+                        <div class="h-px flex-1 bg-border-subtle/50"></div>
                     </div>
                     {req_views.clone()}
                 </div>
@@ -387,8 +403,9 @@ fn ItemDetails(data: serde_json::Value, color: String) -> impl IntoView {
             // Base stats
             <Show when=move || has_base>
                 <div>
-                    <div class="text-[0.6rem] font-display text-text-dim tracking-wider uppercase mb-1">
-                        "Base Stats"
+                    <div class="flex items-center gap-2 mb-1">
+                        <span class="text-[0.55rem] font-display text-text-dim tracking-widest uppercase">"Base Stats"</span>
+                        <div class="h-px flex-1 bg-border-subtle/50"></div>
                     </div>
                     {base_views.clone()}
                 </div>
@@ -397,8 +414,9 @@ fn ItemDetails(data: serde_json::Value, color: String) -> impl IntoView {
             // Identifications
             <Show when=move || has_ids>
                 <div>
-                    <div class="text-[0.6rem] font-display text-text-dim tracking-wider uppercase mb-1">
-                        "Identifications"
+                    <div class="flex items-center gap-2 mb-1">
+                        <span class="text-[0.55rem] font-display text-text-dim tracking-widest uppercase">"Identifications"</span>
+                        <div class="h-px flex-1 bg-border-subtle/50"></div>
                     </div>
                     {id_views.clone()}
                 </div>
@@ -407,17 +425,20 @@ fn ItemDetails(data: serde_json::Value, color: String) -> impl IntoView {
             // Major IDs
             <Show when=move || has_major_ids>
                 <div>
-                    <div class="text-[0.6rem] font-display text-text-dim tracking-wider uppercase mb-1">
-                        "Major IDs"
+                    <div class="flex items-center gap-2 mb-1">
+                        <span class="text-[0.55rem] font-display text-text-dim tracking-widest uppercase">"Major IDs"</span>
+                        <div class="h-px flex-1 bg-border-subtle/50"></div>
                     </div>
-                    {major_id_views.clone()}
+                    <div class="mt-1">
+                        {major_id_views.clone()}
+                    </div>
                 </div>
             </Show>
 
             // Lore
             {lore.map(|text| {
                 view! {
-                    <div class="text-xs text-text-dim italic border-l-2 border-border-subtle pl-2 mt-2">
+                    <div class="text-[0.7rem] text-text-dim italic border-l-2 border-gold/15 pl-2.5 mt-2 leading-relaxed">
                         {text}
                     </div>
                 }
