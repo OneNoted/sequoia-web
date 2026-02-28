@@ -19,7 +19,7 @@ pub fn ChibiParade() -> impl IntoView {
 
                 // Section label
                 <p class="text-center font-display text-xs tracking-[0.3em] uppercase text-gold/40 mb-6 sm:mb-8">
-                    "The Adventurers of Sequoia"
+                    "The Sequoian Tree"
                 </p>
 
                 // Marquee container with edge fade masks
