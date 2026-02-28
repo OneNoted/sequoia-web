@@ -35,17 +35,23 @@ async fn main() {
         .await
         .expect("Failed to connect to database");
 
-    // Run migrations
+    // Run migrations (split on ';' since sqlx doesn't support multi-statement queries)
     tracing::info!("Running migrations...");
     for migration in &[
         include_str!("../migrations/001_player_data.sql"),
         include_str!("../migrations/002_users.sql"),
         include_str!("../migrations/003_wiki.sql"),
     ] {
-        sqlx::query(migration)
-            .execute(&db)
-            .await
-            .expect("Failed to run migration");
+        for statement in migration.split(';') {
+            let trimmed = statement.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            sqlx::query(trimmed)
+                .execute(&db)
+                .await
+                .expect("Failed to run migration");
+        }
     }
 
     // Session store

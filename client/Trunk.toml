@@ -17,5 +17,5 @@ backend = "https://api.wynncraft.com/v3/"
 rewrite = "/wynn/v3/"
 
 [[proxy]]
-backend = "http://127.0.0.1:3000/api/"
+backend = "http://127.0.0.1:3001/api/"
 rewrite = "/api/"
