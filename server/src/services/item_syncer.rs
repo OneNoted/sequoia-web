@@ -47,7 +47,7 @@ async fn sync_items(
 
     let resp = client
         .post("https://api.wynncraft.com/v3/item/search?fullResult")
-        .json(&serde_json::json!({}))
+        .json(&serde_json::json!({"query": ""}))
         .send()
         .await?;
 
