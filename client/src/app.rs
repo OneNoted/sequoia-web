@@ -3,11 +3,11 @@ use leptos::prelude::*;
 use sequoia_home_shared::PlayersResponse;
 
 use crate::api::types::GuildData;
-use crate::api::wynncraft::{fetch_guild, fetch_players};
+use crate::api::wynncraft::{fetch_guild, fetch_guild_raid_completions, fetch_players};
 use crate::components::chibi_parade::ChibiParade;
 use crate::components::footer::Footer;
-use crate::components::gallery::Gallery;
 use crate::components::hero::Hero;
+use crate::components::showcase::Showcase;
 use crate::components::members::MembersSection;
 use crate::components::recruitment::Recruitment;
 use crate::components::services::Services;
@@ -23,6 +23,9 @@ pub struct OfficerResource(pub LocalResource<Result<OfficerConfig, String>>);
 
 #[derive(Clone, Copy)]
 pub struct PlayerDataResource(pub LocalResource<Result<PlayersResponse, String>>);
+
+#[derive(Clone, Copy)]
+pub struct RaidCompletionsResource(pub LocalResource<Result<u64, String>>);
 
 /// Lightbox image index.
 #[derive(Clone, Copy)]
@@ -45,10 +48,12 @@ pub fn App() -> impl IntoView {
     let guild_resource = LocalResource::new(move || fetch_guild());
     let officer_resource = LocalResource::new(move || fetch_officers());
     let player_data_resource = LocalResource::new(move || fetch_players());
+    let raid_completions_resource = LocalResource::new(move || fetch_guild_raid_completions());
 
     provide_context(GuildResource(guild_resource));
     provide_context(OfficerResource(officer_resource));
     provide_context(PlayerDataResource(player_data_resource));
+    provide_context(RaidCompletionsResource(raid_completions_resource));
     provide_context(LightboxIndex(RwSignal::new(None)));
 
     // Remove loading shell once WASM mounts
@@ -61,7 +66,7 @@ pub fn App() -> impl IntoView {
             <Stats />
             <ChibiParade />
             <MembersSection />
-            <Gallery />
+            <Showcase />
             <Recruitment />
             <Footer />
         </div>

@@ -2,7 +2,7 @@ use leptos::prelude::*;
 
 use super::ui::animated_counter::AnimatedCounter;
 use super::ui::intersection::use_intersection_observer;
-use crate::app::GuildResource;
+use crate::app::{GuildResource, RaidCompletionsResource};
 
 struct StatDef {
     label: &'static str,
@@ -16,7 +16,7 @@ const STAT_DEFS: &[StatDef] = &[
     },
     StatDef {
         label: "Guild Level",
-        icon: "M13 10V3L4 14h7v7l9-11h-7z",
+        icon: "M9 3h6M10 3v3M14 3v3M10 6c-3.5 0-4 4-4 6.5v1c0 3.5 2.5 5.5 6 5.5s6-2 6-5.5v-1c0-2.5-.5-6.5-4-6.5",
     },
     StatDef {
         label: "Territories",
@@ -24,7 +24,11 @@ const STAT_DEFS: &[StatDef] = &[
     },
     StatDef {
         label: "Total Wars",
-        icon: "M12 15V3m0 12l-4-4m4 4l4-4M2 17l.621 2.485A2 2 0 004.561 21h14.878a2 2 0 001.94-1.515L22 17",
+        icon: "M5 4l14 16M19 4L5 20M6 16.5h4M14 16.5h4",
+    },
+    StatDef {
+        label: "Raids",
+        icon: "M12 2L4 7v6c0 5.25 3.4 10.1 8 11.2 4.6-1.1 8-5.95 8-11.2V7l-8-5zM12 8v5M12 16h.01",
     },
     StatDef {
         label: "Online Now",
@@ -35,6 +39,7 @@ const STAT_DEFS: &[StatDef] = &[
 #[component]
 pub fn Stats() -> impl IntoView {
     let GuildResource(guild) = expect_context::<GuildResource>();
+    let RaidCompletionsResource(raids) = expect_context::<RaidCompletionsResource>();
     let (observer_ref, visible) = use_intersection_observer(0.2);
 
     view! {
@@ -50,19 +55,23 @@ pub fn Stats() -> impl IntoView {
                     {move || {
                         guild.get().map(|result| match &*result {
                             Ok(data) => {
+                                let total_raids = raids.get()
+                                    .and_then(|r| r.as_ref().ok().copied())
+                                    .unwrap_or(0);
                                 let values: Vec<u64> = vec![
                                     data.members.total as u64,
                                     data.level as u64,
                                     data.territories as u64,
                                     data.wars,
+                                    total_raids,
                                     data.online as u64,
                                 ];
                                 view! {
                                     <div class=move || {
                                         if visible.get() {
-                                            "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-6 sm:gap-8 animate-fade-in-up"
+                                            "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-6 sm:gap-8 animate-fade-in-up"
                                         } else {
-                                            "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-6 sm:gap-8 opacity-0"
+                                            "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-6 sm:gap-8 opacity-0"
                                         }
                                     }>
                                         {STAT_DEFS.iter().zip(values.iter()).enumerate().map(|(i, (stat, &val))| {

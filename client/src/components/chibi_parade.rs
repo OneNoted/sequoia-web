@@ -25,19 +25,15 @@ pub fn ChibiParade() -> impl IntoView {
                 // Marquee container with edge fade masks
                 <div class="chibi-parade">
                     <div class="chibi-track">
-                        <img
-                            src="/images/nol_chibi_rush_all.png"
-                            alt=""
-                            class="chibi-strip"
-                            draggable="false"
-                        />
-                        <img
-                            src="/images/nol_chibi_rush_all.png"
-                            alt=""
-                            class="chibi-strip"
-                            draggable="false"
-                            aria-hidden="true"
-                        />
+                        {(0..6).map(|i| view! {
+                            <img
+                                src="/images/nol_chibi_rush_all.png"
+                                alt=""
+                                class="chibi-strip"
+                                draggable="false"
+                                aria-hidden={if i > 0 { "true" } else { "false" }}
+                            />
+                        }).collect::<Vec<_>>()}
                     </div>
                 </div>
 

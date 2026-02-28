@@ -21,15 +21,15 @@ const SERVICES: &[ServiceCard] = &[
     ServiceCard {
         title: "Guild Discord",
         description: "Our community hub — events, war coordination, and general vibes.",
-        href: None,
+        href: Some("https://discord.gg/seq"),
         icon: "M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4",
         flagship: false,
     },
     ServiceCard {
-        title: "War Room",
-        description: "Strategy planning, territory defense schedules, and war call coordination.",
-        href: None,
-        icon: "M3.055 11H5a2 2 0 012 2v1a2 2 0 002 2 2 2 0 012 2v2.945M8 3.935V5.5A2.5 2.5 0 0010.5 8h.5a2 2 0 012 2 2 2 0 104 0 2 2 0 012-2h1.064M15 20.488V18a2 2 0 012-2h3.064",
+        title: "Guides",
+        description: "Class builds, raid strategies, leveling paths, and gear progression tips.",
+        href: Some("https://discord.gg/seq"),
+        icon: "M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25",
         flagship: false,
     },
 ];

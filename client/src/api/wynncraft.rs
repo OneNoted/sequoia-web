@@ -72,6 +72,54 @@ pub async fn fetch_guild() -> Result<GuildData, String> {
     Ok(guild)
 }
 
+// ── Guild raid completions (from Wynncraft leaderboards, cached 10 min) ──
+
+const RAIDS_CACHE_KEY: &str = "seq_raid_completions";
+const RAIDS_CACHE_TTL_MS: f64 = 10.0 * 60.0 * 1000.0; // 10 min
+
+const GUILD_UUID: &str = "ee860b7c-9a1d-49cf-9f19-ab673ba0f23b";
+
+const RAID_LEADERBOARDS: &[&str] = &[
+    "namelessSrGuilds",
+    "colossusSrGuilds",
+    "orphionSrGuilds",
+    "grootslangSrGuilds",
+];
+
+pub async fn fetch_guild_raid_completions() -> Result<u64, String> {
+    if let Some(cached) = get_cached::<u64>(RAIDS_CACHE_KEY, RAIDS_CACHE_TTL_MS) {
+        return Ok(cached);
+    }
+
+    let base = wynn_api_base();
+    let mut total: u64 = 0;
+
+    for lb in RAID_LEADERBOARDS {
+        let url = format!("{base}/leaderboards/{lb}?resultLimit=1000");
+        let resp = Request::get(&url)
+            .send()
+            .await
+            .map_err(|e| format!("Network error ({lb}): {e}"))?;
+
+        if !resp.ok() {
+            continue;
+        }
+
+        let entries: std::collections::HashMap<String, serde_json::Value> =
+            resp.json().await.map_err(|e| format!("Parse error ({lb}): {e}"))?;
+
+        for entry in entries.values() {
+            if entry["uuid"].as_str() == Some(GUILD_UUID) {
+                total += entry["metadata"]["completions"].as_u64().unwrap_or(0);
+                break;
+            }
+        }
+    }
+
+    set_cached(RAIDS_CACHE_KEY, &total);
+    Ok(total)
+}
+
 // ── Player data (from our server, cached 5 min client-side) ──
 
 const PLAYERS_CACHE_KEY: &str = "seq_player_data";

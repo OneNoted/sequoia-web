@@ -5,5 +5,6 @@ pub mod hero;
 pub mod members;
 pub mod recruitment;
 pub mod services;
+pub mod showcase;
 pub mod stats;
 pub mod ui;
