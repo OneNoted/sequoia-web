@@ -157,24 +157,81 @@ pub fn ItemCard(item: WynnItemSummary) -> impl IntoView {
     }
 }
 
+/// Convert camelCase key to readable label, e.g. "rawMainAttackDamage" → "Raw Main Attack Damage"
+fn camel_to_label(key: &str) -> String {
+    key.chars()
+        .enumerate()
+        .map(|(i, c)| {
+            if c.is_uppercase() && i > 0 {
+                format!(" {c}")
+            } else if i == 0 {
+                c.to_uppercase().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
+fn format_attack_speed(speed: &str) -> &str {
+    match speed {
+        "superSlow" => "Super Slow",
+        "verySlow" => "Very Slow",
+        "slow" => "Slow",
+        "normal" => "Normal",
+        "fast" => "Fast",
+        "veryFast" => "Very Fast",
+        "superFast" => "Super Fast",
+        _ => speed,
+    }
+}
+
 #[component]
 fn ItemDetails(data: serde_json::Value, color: String) -> impl IntoView {
-    // Extract damage values
-    let base_damage = data.get("base");
+    let base = data.get("base");
     let identifications = data.get("identifications");
     let major_ids = data.get("majorIds");
+    let requirements = data.get("requirements");
     let lore = data.get("lore").and_then(|v| v.as_str()).map(String::from);
+    let attack_speed = data.get("attackSpeed").and_then(|v| v.as_str()).map(format_attack_speed).map(String::from);
+    let powder_slots = data.get("powderSlots").and_then(|v| v.as_i64()).filter(|&v| v > 0);
 
-    // Base stats section
-    let damage_entries: Vec<(String, String)> = if let Some(base) = base_damage {
+    // Requirements line items
+    let req_entries: Vec<(String, String)> = if let Some(reqs) = requirements {
+        let mut entries = Vec::new();
+        if let Some(cls) = reqs.get("classRequirement").and_then(|v| v.as_str()) {
+            entries.push(("Class".into(), cls[..1].to_uppercase() + &cls[1..]));
+        }
+        let req_skills = [
+            ("level", "Combat Lv."),
+            ("strength", "Str"),
+            ("dexterity", "Dex"),
+            ("intelligence", "Int"),
+            ("defence", "Def"),
+            ("agility", "Agi"),
+        ];
+        for (key, label) in req_skills {
+            if let Some(val) = reqs.get(key).and_then(|v| v.as_i64()) {
+                if val > 0 {
+                    entries.push((label.into(), format!("{val}")));
+                }
+            }
+        }
+        entries
+    } else {
+        Vec::new()
+    };
+
+    // Base stats (damage + defence)
+    let base_entries: Vec<(String, String)> = if let Some(base) = base {
         let mut entries = Vec::new();
         let damage_types = [
-            ("damage", "Neutral"),
-            ("earthDamage", "Earth"),
-            ("thunderDamage", "Thunder"),
-            ("waterDamage", "Water"),
-            ("fireDamage", "Fire"),
-            ("airDamage", "Air"),
+            ("baseDamage", "Neutral Damage"),
+            ("baseEarthDamage", "Earth Damage"),
+            ("baseThunderDamage", "Thunder Damage"),
+            ("baseWaterDamage", "Water Damage"),
+            ("baseFireDamage", "Fire Damage"),
+            ("baseAirDamage", "Air Damage"),
         ];
         for (key, label) in damage_types {
             if let Some(range) = format_stat_range(base, key) {
@@ -184,14 +241,13 @@ fn ItemDetails(data: serde_json::Value, color: String) -> impl IntoView {
             }
         }
 
-        // Defence stats
         let defence_types = [
-            ("health", "Health"),
-            ("earthDefence", "Earth Def"),
-            ("thunderDefence", "Thunder Def"),
-            ("waterDefence", "Water Def"),
-            ("fireDefence", "Fire Def"),
-            ("airDefence", "Air Def"),
+            ("baseHealth", "Health"),
+            ("baseEarthDefence", "Earth Def"),
+            ("baseThunderDefence", "Thunder Def"),
+            ("baseWaterDefence", "Water Def"),
+            ("baseFireDefence", "Fire Def"),
+            ("baseAirDefence", "Air Def"),
         ];
         for (key, label) in defence_types {
             if let Some(val) = base.get(key).and_then(|v| v.as_i64()) {
@@ -200,7 +256,6 @@ fn ItemDetails(data: serde_json::Value, color: String) -> impl IntoView {
                 }
             }
         }
-
         entries
     } else {
         Vec::new()
@@ -211,26 +266,20 @@ fn ItemDetails(data: serde_json::Value, color: String) -> impl IntoView {
         if let Some(obj) = ids.as_object() {
             obj.iter()
                 .filter_map(|(key, val)| {
-                    let min = val.get("min").and_then(|v| v.as_i64()).unwrap_or(0);
-                    let max = val.get("max").and_then(|v| v.as_i64()).unwrap_or(0);
+                    // Some IDs are fixed values (just a number), others are min/max objects
+                    let (min, max) = if val.is_object() {
+                        let min = val.get("min").and_then(|v| v.as_i64()).unwrap_or(0);
+                        let max = val.get("max").and_then(|v| v.as_i64()).unwrap_or(0);
+                        (min, max)
+                    } else if let Some(v) = val.as_i64() {
+                        (v, v)
+                    } else {
+                        (0, 0)
+                    };
                     if min == 0 && max == 0 {
                         None
                     } else {
-                        // Convert camelCase to readable name
-                        let name = key
-                            .chars()
-                            .enumerate()
-                            .map(|(i, c)| {
-                                if c.is_uppercase() && i > 0 {
-                                    format!(" {c}")
-                                } else if i == 0 {
-                                    c.to_uppercase().to_string()
-                                } else {
-                                    c.to_string()
-                                }
-                            })
-                            .collect::<String>();
-                        Some((name, min, max))
+                        Some((camel_to_label(key), min, max))
                     }
                 })
                 .collect()
@@ -252,11 +301,25 @@ fn ItemDetails(data: serde_json::Value, color: String) -> impl IntoView {
         Vec::new()
     };
 
-    let has_damage = !damage_entries.is_empty();
+    let has_reqs = !req_entries.is_empty();
+    let has_base = !base_entries.is_empty();
     let has_ids = !id_entries.is_empty();
     let has_major_ids = !major_id_list.is_empty();
+    let has_attack_speed = attack_speed.is_some();
+    let has_powder = powder_slots.is_some();
 
-    let damage_views = damage_entries.iter().map(|(label, value)| {
+    let req_views = req_entries.iter().map(|(label, value)| {
+        let l = label.clone();
+        let v = value.clone();
+        view! {
+            <div class="flex justify-between text-xs">
+                <span class="text-text-secondary">{l}</span>
+                <span class="text-text-primary font-mono">{v}</span>
+            </div>
+        }
+    }).collect::<Vec<_>>();
+
+    let base_views = base_entries.iter().map(|(label, value)| {
         let l = label.clone();
         let v = value.clone();
         view! {
@@ -299,13 +362,35 @@ fn ItemDetails(data: serde_json::Value, color: String) -> impl IntoView {
 
     view! {
         <div class="px-3 pb-3 border-t border-border-subtle pt-2 space-y-2 animate-fade-in">
+            // Attack speed + powder slots header
+            <Show when=move || has_attack_speed || has_powder>
+                <div class="flex items-center gap-3 text-xs text-text-secondary">
+                    {attack_speed.clone().map(|spd| view! {
+                        <span class="font-mono">{spd}</span>
+                    })}
+                    {powder_slots.map(|n| view! {
+                        <span class="text-text-dim">{format!("[{n} Powder Slots]")}</span>
+                    })}
+                </div>
+            </Show>
+
+            // Requirements
+            <Show when=move || has_reqs>
+                <div>
+                    <div class="text-[0.6rem] font-display text-text-dim tracking-wider uppercase mb-1">
+                        "Requirements"
+                    </div>
+                    {req_views.clone()}
+                </div>
+            </Show>
+
             // Base stats
-            <Show when=move || has_damage>
+            <Show when=move || has_base>
                 <div>
                     <div class="text-[0.6rem] font-display text-text-dim tracking-wider uppercase mb-1">
                         "Base Stats"
                     </div>
-                    {damage_views.clone()}
+                    {base_views.clone()}
                 </div>
             </Show>
 
