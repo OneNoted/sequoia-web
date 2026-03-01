@@ -6,8 +6,8 @@ use crate::api::items::fetch_aspects;
 const DUNGEON_NAMES: &[(&str, &str)] = &[
     ("TNA", "The Nameless Anomaly"),
     ("TCC", "The Canyon Colossus"),
-    ("NOL", "Nest of the Legends"),
-    ("NOTG", "The Eldritch Outlook"),
+    ("NOL", "Nexus of Light"),
+    ("NOTG", "Nest of the Grootslang"),
 ];
 
 fn rarity_color(rarity: &str) -> &'static str {
