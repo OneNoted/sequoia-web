@@ -12,6 +12,7 @@ CLIENT_PORT="${CLIENT_PORT:-5000}"
 
 SERVER_WATCH_PID=""
 TRUNK_PID=""
+DEV_SESSION_SECRET="dev-secret-change-in-production-needs-to-be-long-enough-for-local-testing-1234"
 
 kill_port_listener() {
   local port="$1"
@@ -56,6 +57,11 @@ echo "Checking for stale dev listeners..."
 kill_port_listener "$SERVER_PORT"
 kill_port_listener "$CLIENT_PORT"
 
+if [[ -z "${SESSION_SECRET:-}" || ${#SESSION_SECRET} -lt 64 ]]; then
+  echo "SESSION_SECRET is missing or too short; using local dev fallback."
+  export SESSION_SECRET="$DEV_SESSION_SECRET"
+fi
+
 echo "Starting Postgres..."
 docker compose -f docker-compose.dev.yml up -d --wait
 
@@ -69,7 +75,7 @@ DISCORD_CLIENT_SECRET="${DISCORD_CLIENT_SECRET:-}" \
 DISCORD_REDIRECT_URI="${DISCORD_REDIRECT_URI:-http://localhost:${SERVER_PORT}/api/auth/callback}" \
 DISCORD_GUILD_ID="${DISCORD_GUILD_ID:-}" \
 EDITOR_ROLE_IDS="${EDITOR_ROLE_IDS:-}" \
-SESSION_SECRET="${SESSION_SECRET:-dev-secret-change-in-production-needs-to-be-long-enough!!}" \
+SESSION_SECRET="${SESSION_SECRET}" \
 FRONTEND_URL="${FRONTEND_URL:-http://localhost:${CLIENT_PORT}}" \
 INTERNAL_BOT_TOKEN="${INTERNAL_BOT_TOKEN:-dev-internal-bot-token}" \
 UPLOAD_DIR="${UPLOAD_DIR:-./uploads}" \
@@ -80,7 +86,7 @@ SERVER_WATCH_PID=$!
 sleep 3
 
 echo "Starting client (trunk serve)..."
-(cd client && trunk serve --port "$CLIENT_PORT") &
+(cd client && env -u NO_COLOR trunk serve --port "$CLIENT_PORT") &
 TRUNK_PID=$!
 
 wait -n "$SERVER_WATCH_PID" "$TRUNK_PID"
