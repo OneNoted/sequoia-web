@@ -10,7 +10,7 @@ pub fn Nav() -> impl IntoView {
     let location = use_location();
     let is_subpage = Memo::new(move |_| {
         let path = location.pathname.get();
-        path.starts_with("/wiki") || path.starts_with("/items")
+        path.starts_with("/guides") || path.starts_with("/wiki") || path.starts_with("/items")
     });
 
     let user_ctx = expect_context::<CurrentUser>();
@@ -45,8 +45,8 @@ pub fn Nav() -> impl IntoView {
                     <A href="/" attr:class="text-xs font-display tracking-wide text-text-secondary hover:text-text-primary transition-colors uppercase">
                         "Home"
                     </A>
-                    <A href="/wiki" attr:class="text-xs font-display tracking-wide text-text-secondary hover:text-text-primary transition-colors uppercase">
-                        "Wiki"
+                    <A href="/guides" attr:class="text-xs font-display tracking-wide text-text-secondary hover:text-text-primary transition-colors uppercase">
+                        "Guides"
                     </A>
                     <A href="/items" attr:class="text-xs font-display tracking-wide text-text-secondary hover:text-text-primary transition-colors uppercase">
                         "Items"

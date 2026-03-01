@@ -1,5 +1,6 @@
 mod auth;
 mod config;
+mod internal;
 mod items;
 mod routes;
 mod services;
@@ -50,6 +51,7 @@ async fn main() {
         include_str!("../migrations/003_wiki.sql"),
         include_str!("../migrations/004_wynn_items.sql"),
         include_str!("../migrations/005_aspect_icons.sql"),
+        include_str!("../migrations/006_guide_command_audit.sql"),
     ] {
         for statement in migration.split(';') {
             let trimmed = statement.trim();
@@ -97,6 +99,7 @@ async fn main() {
         discord_guild_id: config.discord_guild_id.clone(),
         editor_role_ids: config.editor_role_ids.clone(),
         frontend_url: config.frontend_url.clone(),
+        internal_bot_token: config.internal_bot_token.clone(),
         upload_dir: config.upload_dir.clone(),
         environment: config.environment,
     };
@@ -141,6 +144,8 @@ async fn main() {
         .route("/players/{username}", get(routes::get_player))
         .nest("/auth", auth::router(config.environment))
         .nest("/wiki", wiki::router())
+        .nest("/guides", wiki::router())
+        .nest("/internal", internal::router())
         .route("/items", get(items::search_items))
         .route("/items/{name}", get(items::get_item))
         .route("/aspects", get(items::search_aspects))

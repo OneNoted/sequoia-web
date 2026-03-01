@@ -113,3 +113,49 @@ pub struct UpdateArticleRequest {
     pub content: Option<String>,
     pub category: Option<String>,
 }
+
+// ═══════════════════════════════════════════════════════════════════
+// Guides aliases + internal API types
+// ═══════════════════════════════════════════════════════════════════
+
+pub type GuideArticleSummary = WikiArticleSummary;
+pub type GuideArticleDetail = WikiArticleDetail;
+pub type GuideRevision = WikiRevision;
+pub type CreateGuideRequest = CreateArticleRequest;
+pub type UpdateGuideRequest = UpdateArticleRequest;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GuideActor {
+    pub discord_id: String,
+    pub username: String,
+    pub avatar_url: Option<String>,
+    pub roles: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct InternalCreateGuideRequest {
+    pub actor: GuideActor,
+    pub command: String,
+    pub article: CreateGuideRequest,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct InternalUpdateGuideRequest {
+    pub actor: GuideActor,
+    pub command: String,
+    pub article: UpdateGuideRequest,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SiteHealthResponse {
+    pub status: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SiteStatusResponse {
+    pub status: String,
+    pub environment: String,
+    pub guides_count: i64,
+    pub users_count: i64,
+    pub db_ok: bool,
+}

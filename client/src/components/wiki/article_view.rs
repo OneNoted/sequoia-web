@@ -9,7 +9,7 @@ use crate::components::wiki::login_gate::LoginGate;
 use crate::components::wiki::markdown::render_markdown;
 use crate::components::wiki::sidebar::CATEGORIES;
 
-/// Article page — shown at /wiki/:slug
+/// Article page — shown at /guides/:slug
 #[component]
 pub fn WikiArticlePage() -> impl IntoView {
     let user_ctx = expect_context::<CurrentUser>();
@@ -82,8 +82,8 @@ fn ArticleContent(slug: String, can_edit: bool) -> impl IntoView {
                                 <div class="max-w-4xl mx-auto p-6 sm:p-8">
                                     // Breadcrumb
                                     <nav class="flex items-center gap-1.5 text-xs text-text-dim mb-6">
-                                        <A href="/wiki" attr:class="hover:text-text-secondary transition-colors">
-                                            "Wiki"
+                                        <A href="/guides" attr:class="hover:text-text-secondary transition-colors">
+                                            "Guides"
                                         </A>
                                         <span>"/"</span>
                                         <span style=format!("color: {cat_color}")>{cat_label}</span>
@@ -131,7 +131,7 @@ fn ArticleContent(slug: String, can_edit: bool) -> impl IntoView {
                                                     on_close=move || editing.set(false)
                                                     on_save=move |new_slug: String| {
                                                         editing.set(false);
-                                                        nav_c(&format!("/wiki/{new_slug}"), Default::default());
+                                                        nav_c(&format!("/guides/{new_slug}"), Default::default());
                                                     }
                                                 />
                                             }
@@ -144,8 +144,8 @@ fn ArticleContent(slug: String, can_edit: bool) -> impl IntoView {
                             view! {
                                 <div class="max-w-4xl mx-auto p-8">
                                     <p class="text-nether text-sm">{format!("Error: {e}")}</p>
-                                    <A href="/wiki" attr:class="text-gold text-sm mt-4 inline-block hover:underline">
-                                        "Back to Wiki"
+                                    <A href="/guides" attr:class="text-gold text-sm mt-4 inline-block hover:underline">
+                                        "Back to Guides"
                                     </A>
                                 </div>
                             }.into_any()

@@ -1,5 +1,6 @@
 use leptos::prelude::*;
 use leptos_router::components::{Route, Router, Routes};
+use leptos_router::hooks::use_params_map;
 use leptos_router::path;
 
 use sequoia_home_shared::{PlayersResponse, UserInfo};
@@ -8,8 +9,8 @@ use crate::api::auth::get_current_user;
 use crate::api::types::GuildData;
 use crate::api::wynncraft::{fetch_guild, fetch_guild_raid_completions, fetch_players};
 use crate::components::home::HomePage;
-use crate::components::nav::Nav;
 use crate::components::items::ItemsPage;
+use crate::components::nav::Nav;
 use crate::components::wiki::WikiIndex;
 use crate::components::wiki::article_view::WikiArticlePage;
 use crate::config::officers::{OfficerConfig, fetch_officers};
@@ -71,11 +72,37 @@ pub fn App() -> impl IntoView {
             <main class="min-h-screen bg-abyss">
                 <Routes fallback=|| view! { <p class="text-text-secondary p-8">"Page not found."</p> }>
                     <Route path=path!("/") view=HomePage />
-                    <Route path=path!("/wiki") view=WikiIndex />
-                    <Route path=path!("/wiki/:slug") view=WikiArticlePage />
+                    <Route path=path!("/guides") view=WikiIndex />
+                    <Route path=path!("/guides/:slug") view=WikiArticlePage />
+                    <Route path=path!("/wiki") view=LegacyWikiIndexRedirect />
+                    <Route path=path!("/wiki/:slug") view=LegacyWikiArticleRedirect />
                     <Route path=path!("/items") view=ItemsPage />
                 </Routes>
             </main>
         </Router>
     }
+}
+
+#[component]
+fn LegacyWikiIndexRedirect() -> impl IntoView {
+    Effect::new(|_| {
+        if let Some(w) = web_sys::window() {
+            let _ = w.location().set_href("/guides");
+        }
+    });
+
+    view! { <p class="text-text-secondary p-8">"Redirecting to Guides..."</p> }
+}
+
+#[component]
+fn LegacyWikiArticleRedirect() -> impl IntoView {
+    let params = use_params_map();
+    Effect::new(move |_| {
+        let slug = params.read().get("slug").unwrap_or_default();
+        if let Some(w) = web_sys::window() {
+            let _ = w.location().set_href(&format!("/guides/{slug}"));
+        }
+    });
+
+    view! { <p class="text-text-secondary p-8">"Redirecting to Guides..."</p> }
 }

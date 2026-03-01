@@ -13,7 +13,7 @@ use self::article_list::ArticleList;
 use self::login_gate::LoginGate;
 use self::sidebar::WikiSidebar;
 
-/// Wiki index page — shown at /wiki
+/// Guides index page — shown at /guides
 #[component]
 pub fn WikiIndex() -> impl IntoView {
     let user_ctx = expect_context::<CurrentUser>();

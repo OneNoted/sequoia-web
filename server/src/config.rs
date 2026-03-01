@@ -28,6 +28,8 @@ pub struct Config {
     pub editor_role_ids: Vec<String>,
     // Frontend URL for redirects (e.g. http://localhost:5000 in dev)
     pub frontend_url: String,
+    // Static bearer token used by internal bot APIs
+    pub internal_bot_token: String,
     // Directory for uploaded images
     pub upload_dir: String,
     // Runtime environment
@@ -67,6 +69,7 @@ impl Config {
             editor_role_ids,
             frontend_url: env::var("FRONTEND_URL")
                 .unwrap_or_else(|_| "http://localhost:5000".into()),
+            internal_bot_token: env::var("INTERNAL_BOT_TOKEN").unwrap_or_default(),
             upload_dir: env::var("UPLOAD_DIR").unwrap_or_else(|_| "./uploads".into()),
             environment,
         };
@@ -104,6 +107,9 @@ impl Config {
         }
         if !self.frontend_url.starts_with("https://") {
             errors.push("FRONTEND_URL must start with https:// in production");
+        }
+        if self.internal_bot_token.is_empty() {
+            errors.push("INTERNAL_BOT_TOKEN is required in production");
         }
 
         if !errors.is_empty() {
@@ -146,6 +152,7 @@ mod tests {
             session_secret: "a".repeat(64),
             editor_role_ids: vec!["role-1".to_string()],
             frontend_url: "https://example.com".to_string(),
+            internal_bot_token: "internal-token".to_string(),
             upload_dir: "./uploads".to_string(),
             environment: Environment::Production,
         }

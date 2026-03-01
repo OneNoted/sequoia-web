@@ -49,12 +49,12 @@ pub fn ArticleList(
                 {
                     let nav = navigate.clone();
                     view! {
-                        <crate::components::wiki::article_editor::ArticleEditor
+                                <crate::components::wiki::article_editor::ArticleEditor
                             slug=None
                             on_close=move || show_editor.set(false)
                             on_save=move |slug: String| {
                                 show_editor.set(false);
-                                nav(&format!("/wiki/{slug}"), Default::default());
+                                nav(&format!("/guides/{slug}"), Default::default());
                             }
                         />
                     }
@@ -106,7 +106,7 @@ pub fn ArticleList(
                                             <div
                                                 class="bg-surface rounded-lg border border-border-subtle p-4 card-hover cursor-pointer"
                                                 on:click=move |_| {
-                                                    nav(&format!("/wiki/{slug}"), Default::default());
+                                                    nav(&format!("/guides/{slug}"), Default::default());
                                                 }
                                             >
                                                 <div>

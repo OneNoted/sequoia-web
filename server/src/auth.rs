@@ -231,7 +231,10 @@ async fn discord_callback(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    Ok(Redirect::temporary(&format!("{}/wiki", state.frontend_url)))
+    Ok(Redirect::temporary(&format!(
+        "{}/guides",
+        state.frontend_url
+    )))
 }
 
 /// GET /api/auth/me — return current user or 401

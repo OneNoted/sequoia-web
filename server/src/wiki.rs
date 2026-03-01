@@ -285,7 +285,7 @@ async fn upload_image(
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
 
-        let url = format!("/api/wiki/uploads/{filename}");
+        let url = format!("/api/guides/uploads/{filename}");
         return Ok(Json(serde_json::json!({ "url": url })));
     }
 

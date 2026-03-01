@@ -19,14 +19,14 @@ pub async fn fetch_articles(category: Option<String>) -> Result<Vec<WikiArticleS
 
 fn build_articles_url(category: Option<&str>) -> String {
     match category {
-        Some(cat) => format!("/api/wiki/articles?category={cat}"),
-        None => "/api/wiki/articles".to_string(),
+        Some(cat) => format!("/api/guides/articles?category={cat}"),
+        None => "/api/guides/articles".to_string(),
     }
 }
 
 /// Fetch a single article by slug.
 pub async fn fetch_article(slug: &str) -> Result<WikiArticleDetail, String> {
-    let resp = Request::get(&format!("/api/wiki/articles/{slug}"))
+    let resp = Request::get(&format!("/api/guides/articles/{slug}"))
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -44,7 +44,7 @@ pub async fn fetch_article(slug: &str) -> Result<WikiArticleDetail, String> {
 
 /// Create a new article.
 pub async fn create_article(req: &CreateArticleRequest) -> Result<WikiArticleDetail, String> {
-    let resp = Request::post("/api/wiki/articles")
+    let resp = Request::post("/api/guides/articles")
         .json(req)
         .map_err(|e| e.to_string())?
         .send()
@@ -63,7 +63,7 @@ pub async fn update_article(
     slug: &str,
     req: &UpdateArticleRequest,
 ) -> Result<WikiArticleDetail, String> {
-    let resp = Request::put(&format!("/api/wiki/articles/{slug}"))
+    let resp = Request::put(&format!("/api/guides/articles/{slug}"))
         .json(req)
         .map_err(|e| e.to_string())?
         .send()
@@ -90,7 +90,7 @@ pub async fn upload_image(file: web_sys::File) -> Result<String, String> {
         .append_with_blob_and_filename("file", &file, &file.name())
         .map_err(|_| "Failed to append file".to_string())?;
 
-    let resp = Request::post("/api/wiki/upload")
+    let resp = Request::post("/api/guides/upload")
         .body(form_data)
         .map_err(|e| e.to_string())?
         .send()
@@ -111,7 +111,7 @@ pub async fn upload_image(file: web_sys::File) -> Result<String, String> {
 
 /// Fetch revision history for an article.
 pub async fn fetch_revisions(slug: &str) -> Result<Vec<WikiRevision>, String> {
-    let resp = Request::get(&format!("/api/wiki/articles/{slug}/revisions"))
+    let resp = Request::get(&format!("/api/guides/articles/{slug}/revisions"))
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -129,14 +129,14 @@ mod tests {
 
     #[test]
     fn build_articles_url_without_category_uses_base_route() {
-        assert_eq!(build_articles_url(None), "/api/wiki/articles");
+        assert_eq!(build_articles_url(None), "/api/guides/articles");
     }
 
     #[test]
     fn build_articles_url_with_category_adds_query_param() {
         assert_eq!(
             build_articles_url(Some("guides")),
-            "/api/wiki/articles?category=guides"
+            "/api/guides/articles?category=guides"
         );
     }
 }

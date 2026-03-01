@@ -16,7 +16,7 @@ pub fn LoginGate() -> impl IntoView {
                 Ok(r) if r.ok() => {
                     // Cookie is set — reload to pick up the session
                     if let Some(w) = web_sys::window() {
-                        let _ = w.location().set_href("/wiki");
+                        let _ = w.location().set_href("/guides");
                     }
                 }
                 _ => {
@@ -41,7 +41,7 @@ pub fn LoginGate() -> impl IntoView {
                     </div>
 
                     <h2 class="font-display text-lg text-gold-gradient tracking-wide mb-2">
-                        "Sequoia Wiki"
+                        "Sequoia Guides"
                     </h2>
                     <p class="text-sm text-text-secondary leading-relaxed mb-6">
                         "Guild knowledge base for class builds, raid strategies, and more. Log in with Discord to access."
