@@ -86,9 +86,9 @@ pub fn OfficerCard(
         let uname = uname_for_officer.clone();
         move || {
             officers.get().and_then(|res| {
-                res.as_ref().ok().and_then(|cfg| {
-                    cfg.officers.get(&uname).and_then(|o| o.title.clone())
-                })
+                res.as_ref()
+                    .ok()
+                    .and_then(|cfg| cfg.officers.get(&uname).and_then(|o| o.title.clone()))
             })
         }
     };
@@ -97,9 +97,9 @@ pub fn OfficerCard(
         let uname = uname_for_officer.clone();
         move || {
             officers.get().and_then(|res| {
-                res.as_ref().ok().and_then(|cfg| {
-                    cfg.officers.get(&uname).and_then(|o| o.statement.clone())
-                })
+                res.as_ref()
+                    .ok()
+                    .and_then(|cfg| cfg.officers.get(&uname).and_then(|o| o.statement.clone()))
             })
         }
     };

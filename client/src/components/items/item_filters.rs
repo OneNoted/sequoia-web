@@ -59,13 +59,11 @@ pub fn ItemFilters(
     let number_class = "bg-deep border border-border-subtle rounded-lg px-2 py-2 text-xs text-text-primary focus:outline-none focus:border-gold/30 transition-colors w-20 font-mono";
 
     // Get available sub-type options based on selected type
-    let sub_type_options = move || {
-        match selected_type.get().as_deref() {
-            Some("weapon") => WEAPON_SUB_TYPES.to_vec(),
-            Some("armour") => ARMOUR_SUB_TYPES.to_vec(),
-            Some("accessory") => ACCESSORY_SUB_TYPES.to_vec(),
-            _ => vec![],
-        }
+    let sub_type_options = move || match selected_type.get().as_deref() {
+        Some("weapon") => WEAPON_SUB_TYPES.to_vec(),
+        Some("armour") => ARMOUR_SUB_TYPES.to_vec(),
+        Some("accessory") => ACCESSORY_SUB_TYPES.to_vec(),
+        _ => vec![],
     };
 
     view! {

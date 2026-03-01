@@ -9,10 +9,12 @@ pub fn Hero() -> impl IntoView {
     let scroll_y = RwSignal::new(0.0_f64);
 
     Effect::new(move |_| {
-        use wasm_bindgen::closure::Closure;
         use wasm_bindgen::JsCast;
+        use wasm_bindgen::closure::Closure;
 
-        let Some(window) = web_sys::window() else { return };
+        let Some(window) = web_sys::window() else {
+            return;
+        };
 
         let handler = Closure::<dyn Fn()>::new(move || {
             if let Some(w) = web_sys::window() {

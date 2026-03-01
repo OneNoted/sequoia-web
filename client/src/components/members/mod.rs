@@ -8,9 +8,7 @@ use crate::components::ui::intersection::use_intersection_observer;
 use officer_strip::{OfficerData, OfficerStrip, ScrollDirection};
 
 /// Merge owner + chief + strategist into a single Vec of OfficerData.
-fn collect_officers(
-    data: &crate::api::types::GuildData,
-) -> Vec<OfficerData> {
+fn collect_officers(data: &crate::api::types::GuildData) -> Vec<OfficerData> {
     let mut officers = Vec::new();
 
     for (username, m) in &data.members.owner {
@@ -48,13 +46,11 @@ fn collect_officers(
     }
 
     // Sort by contribution rank (most contributed first)
-    officers.sort_by_key(|o| {
-        match o.rank {
-            "owner" => 0,
-            "chief" => 1,
-            "strategist" => 2,
-            _ => 3,
-        }
+    officers.sort_by_key(|o| match o.rank {
+        "owner" => 0,
+        "chief" => 1,
+        "strategist" => 2,
+        _ => 3,
     });
 
     officers

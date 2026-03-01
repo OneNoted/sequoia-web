@@ -1,6 +1,6 @@
 use leptos::prelude::*;
-use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
 
 use crate::app::LightboxIndex;
 
@@ -36,12 +36,14 @@ pub fn Lightbox(images: &'static [GalleryImage]) -> impl IntoView {
     // Keyboard navigation
     Effect::new(move |_| {
         let Some(_) = index_signal.get() else { return };
-        let Some(window) = web_sys::window() else { return };
+        let Some(window) = web_sys::window() else {
+            return;
+        };
 
         let index_sig = index_signal;
         let img_len = images.len();
-        let handler = Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |e: web_sys::KeyboardEvent| {
-            match e.key().as_str() {
+        let handler = Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(
+            move |e: web_sys::KeyboardEvent| match e.key().as_str() {
                 "Escape" => index_sig.set(None),
                 "ArrowLeft" => index_sig.update(|idx| {
                     if let Some(i) = idx {
@@ -54,10 +56,11 @@ pub fn Lightbox(images: &'static [GalleryImage]) -> impl IntoView {
                     }
                 }),
                 _ => {}
-            }
-        });
+            },
+        );
 
-        let _ = window.add_event_listener_with_callback("keydown", handler.as_ref().unchecked_ref());
+        let _ =
+            window.add_event_listener_with_callback("keydown", handler.as_ref().unchecked_ref());
         handler.forget();
     });
 

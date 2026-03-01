@@ -105,8 +105,10 @@ pub async fn fetch_guild_raid_completions() -> Result<u64, String> {
             continue;
         }
 
-        let entries: std::collections::HashMap<String, serde_json::Value> =
-            resp.json().await.map_err(|e| format!("Parse error ({lb}): {e}"))?;
+        let entries: std::collections::HashMap<String, serde_json::Value> = resp
+            .json()
+            .await
+            .map_err(|e| format!("Parse error ({lb}): {e}"))?;
 
         for entry in entries.values() {
             if entry["uuid"].as_str() == Some(GUILD_UUID) {

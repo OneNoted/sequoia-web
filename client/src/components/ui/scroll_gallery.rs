@@ -1,6 +1,6 @@
 use leptos::prelude::*;
-use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
 
 /// Paged carousel with hidden scrollbar, nav arrows, and page dots.
 #[component]
@@ -11,7 +11,9 @@ pub fn ScrollGallery(children: Children) -> impl IntoView {
 
     // Track scroll position → update current page and total pages
     Effect::new(move |_| {
-        let Some(el) = container_ref.get() else { return };
+        let Some(el) = container_ref.get() else {
+            return;
+        };
         let el: web_sys::HtmlElement = (*el).clone().into();
 
         let update = {
@@ -24,7 +26,8 @@ pub fn ScrollGallery(children: Children) -> impl IntoView {
                 if client_w > 0.0 {
                     let pages = ((scroll_w / client_w).ceil() as usize).max(1);
                     total_pages.set(pages);
-                    let page = ((scroll_l / client_w).round() as usize).min(pages.saturating_sub(1));
+                    let page =
+                        ((scroll_l / client_w).round() as usize).min(pages.saturating_sub(1));
                     current_page.set(page);
                 }
             }
@@ -34,12 +37,15 @@ pub fn ScrollGallery(children: Children) -> impl IntoView {
 
         let update_clone = update.clone();
         let callback = Closure::<dyn Fn()>::new(move || update_clone());
-        el.add_event_listener_with_callback("scroll", callback.as_ref().unchecked_ref()).ok();
+        el.add_event_listener_with_callback("scroll", callback.as_ref().unchecked_ref())
+            .ok();
         callback.forget();
     });
 
     let scroll_to_page = move |page: usize| {
-        let Some(el) = container_ref.get() else { return };
+        let Some(el) = container_ref.get() else {
+            return;
+        };
         let el: web_sys::Element = (*el).clone().into();
         let client_w = el.client_width() as f64;
         let target = page as f64 * client_w;

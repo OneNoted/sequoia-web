@@ -2,14 +2,14 @@ use leptos::prelude::*;
 
 /// Category definitions with Wynncraft rarity color mapping.
 pub const CATEGORIES: &[(&str, &str, &str)] = &[
-    ("class-builds", "Class Builds", "#a855f7"),         // Enchant purple
-    ("raid-strategies", "Raid Strategies", "#e05252"),    // Nether red
-    ("leveling-paths", "Leveling Paths", "#7dde6f"),     // XP green
+    ("class-builds", "Class Builds", "#a855f7"), // Enchant purple
+    ("raid-strategies", "Raid Strategies", "#e05252"), // Nether red
+    ("leveling-paths", "Leveling Paths", "#7dde6f"), // XP green
     ("gear-progression", "Gear Progression", "#5ce8e4"), // Diamond cyan
     ("wars-territories", "Wars & Territories", "#4a6ce6"), // Lapis blue
-    ("guild-events", "Guild Events", "#f5c542"),         // Gold
-    ("wynncraft-lore", "Wynncraft Lore", "#50c878"),     // Emerald green
-    ("faq", "FAQ", "#9a9590"),                           // Text secondary
+    ("guild-events", "Guild Events", "#f5c542"), // Gold
+    ("wynncraft-lore", "Wynncraft Lore", "#50c878"), // Emerald green
+    ("faq", "FAQ", "#9a9590"),                   // Text secondary
 ];
 
 #[component]

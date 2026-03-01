@@ -47,15 +47,21 @@ fn resolve_icon(data: &serde_json::Value) -> Option<String> {
             if item_type.eq_ignore_ascii_case("armour") {
                 let (slot, material) = name.split_once('.')?;
                 let slot_lower = slot.to_lowercase();
-                Some(format!("/images/wynn/armor/{slot_lower}/{material}_{slot_lower}.png"))
+                Some(format!(
+                    "/images/wynn/armor/{slot_lower}/{material}_{slot_lower}.png"
+                ))
             } else {
-                Some(format!("https://cdn.wynncraft.com/nextgen/itemguide/3.3/{name}.webp"))
+                Some(format!(
+                    "https://cdn.wynncraft.com/nextgen/itemguide/3.3/{name}.webp"
+                ))
             }
         }
         "legacy" => {
             let value = icon.get("value").and_then(|v| v.as_str())?;
             let cdn_name = value.replace(':', "_");
-            Some(format!("https://cdn.wynncraft.com/nextgen/itemguide/3.3/{cdn_name}.webp"))
+            Some(format!(
+                "https://cdn.wynncraft.com/nextgen/itemguide/3.3/{cdn_name}.webp"
+            ))
         }
         "skin" => {
             let hash = icon.get("value").and_then(|v| v.as_str())?;
@@ -218,8 +224,15 @@ fn ItemDetails(data: serde_json::Value, color: String) -> impl IntoView {
     let major_ids = data.get("majorIds");
     let requirements = data.get("requirements");
     let lore = data.get("lore").and_then(|v| v.as_str()).map(String::from);
-    let attack_speed = data.get("attackSpeed").and_then(|v| v.as_str()).map(format_attack_speed).map(String::from);
-    let powder_slots = data.get("powderSlots").and_then(|v| v.as_i64()).filter(|&v| v > 0);
+    let attack_speed = data
+        .get("attackSpeed")
+        .and_then(|v| v.as_str())
+        .map(format_attack_speed)
+        .map(String::from);
+    let powder_slots = data
+        .get("powderSlots")
+        .and_then(|v| v.as_i64())
+        .filter(|&v| v > 0);
 
     // Requirements
     let req_entries: Vec<(String, String)> = if let Some(reqs) = requirements {
@@ -332,54 +345,67 @@ fn ItemDetails(data: serde_json::Value, color: String) -> impl IntoView {
     let has_attack_speed = attack_speed.is_some();
     let has_powder = powder_slots.is_some();
 
-    let req_views = req_entries.iter().map(|(label, value)| {
-        let l = label.clone();
-        let v = value.clone();
-        view! {
-            <div class="flex justify-between text-xs py-0.5">
-                <span class="text-text-dim">{l}</span>
-                <span class="text-text-primary font-mono text-[0.7rem]">{v}</span>
-            </div>
-        }
-    }).collect::<Vec<_>>();
+    let req_views = req_entries
+        .iter()
+        .map(|(label, value)| {
+            let l = label.clone();
+            let v = value.clone();
+            view! {
+                <div class="flex justify-between text-xs py-0.5">
+                    <span class="text-text-dim">{l}</span>
+                    <span class="text-text-primary font-mono text-[0.7rem]">{v}</span>
+                </div>
+            }
+        })
+        .collect::<Vec<_>>();
 
-    let base_views = base_entries.iter().map(|(label, value, elem_color)| {
-        let l = label.clone();
-        let v = value.clone();
-        let ec = *elem_color;
-        view! {
-            <div class="flex justify-between text-xs py-0.5 items-center">
-                <span class="flex items-center gap-1.5">
-                    <span
-                        class="w-1.5 h-1.5 rounded-full flex-shrink-0"
-                        style=format!("background: {ec}")
-                    ></span>
-                    <span class="text-text-secondary">{l}</span>
-                </span>
-                <span class="font-mono text-[0.7rem] text-text-primary">{v}</span>
-            </div>
-        }
-    }).collect::<Vec<_>>();
+    let base_views = base_entries
+        .iter()
+        .map(|(label, value, elem_color)| {
+            let l = label.clone();
+            let v = value.clone();
+            let ec = *elem_color;
+            view! {
+                <div class="flex justify-between text-xs py-0.5 items-center">
+                    <span class="flex items-center gap-1.5">
+                        <span
+                            class="w-1.5 h-1.5 rounded-full flex-shrink-0"
+                            style=format!("background: {ec}")
+                        ></span>
+                        <span class="text-text-secondary">{l}</span>
+                    </span>
+                    <span class="font-mono text-[0.7rem] text-text-primary">{v}</span>
+                </div>
+            }
+        })
+        .collect::<Vec<_>>();
 
-    let id_views = id_entries.iter().map(|(name, min, max)| {
-        let n = name.clone();
-        let is_positive = *max > 0;
-        let range = if min == max {
-            if is_positive { format!("+{min}") } else { format!("{min}") }
-        } else {
-            format!("{min} to {max}")
-        };
-        let text_color = if is_positive { "#7dde6f" } else { "#e05252" };
-        let prefix = if is_positive { "+" } else { "" };
-        view! {
-            <div class="flex justify-between text-xs py-0.5">
-                <span class="text-text-dim">{n}</span>
-                <span class="font-mono text-[0.7rem]" style=format!("color: {text_color}")>
-                    {if min == max { range } else { format!("{prefix}{range}") }}
-                </span>
-            </div>
-        }
-    }).collect::<Vec<_>>();
+    let id_views = id_entries
+        .iter()
+        .map(|(name, min, max)| {
+            let n = name.clone();
+            let is_positive = *max > 0;
+            let range = if min == max {
+                if is_positive {
+                    format!("+{min}")
+                } else {
+                    format!("{min}")
+                }
+            } else {
+                format!("{min} to {max}")
+            };
+            let text_color = if is_positive { "#7dde6f" } else { "#e05252" };
+            let prefix = if is_positive { "+" } else { "" };
+            view! {
+                <div class="flex justify-between text-xs py-0.5">
+                    <span class="text-text-dim">{n}</span>
+                    <span class="font-mono text-[0.7rem]" style=format!("color: {text_color}")>
+                        {if min == max { range } else { format!("{prefix}{range}") }}
+                    </span>
+                </div>
+            }
+        })
+        .collect::<Vec<_>>();
 
     let major_id_views = major_id_list.iter().map(|id| {
         let id = id.clone();

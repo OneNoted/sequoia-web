@@ -1,8 +1,8 @@
 use leptos::prelude::*;
 use std::cell::Cell;
 use std::rc::Rc;
-use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
 
 use super::member_card::OfficerCard;
 
@@ -23,10 +23,7 @@ pub enum ScrollDirection {
 }
 
 #[component]
-pub fn OfficerStrip(
-    officers: Vec<OfficerData>,
-    direction: ScrollDirection,
-) -> impl IntoView {
+pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> impl IntoView {
     let container_ref = NodeRef::<leptos::html::Div>::new();
     let track_ref = NodeRef::<leptos::html::Div>::new();
 
@@ -47,7 +44,9 @@ pub fn OfficerStrip(
 
     // JS-driven auto-scroll + mouse/touch drag
     Effect::new(move |_| {
-        let Some(container) = container_ref.get() else { return };
+        let Some(container) = container_ref.get() else {
+            return;
+        };
         let Some(track) = track_ref.get() else { return };
         let container: web_sys::HtmlElement = (*container).clone().into();
         let track: web_sys::HtmlElement = (*track).clone().into();
@@ -70,9 +69,13 @@ pub fn OfficerStrip(
 
         // Helper: wrap position into [0, half) range
         let wrap = |p: f64, half: f64| -> f64 {
-            if half <= 0.0 { return 0.0; }
+            if half <= 0.0 {
+                return 0.0;
+            }
             let mut v = p % half;
-            if v < 0.0 { v += half; }
+            if v < 0.0 {
+                v += half;
+            }
             v
         };
 
@@ -114,13 +117,14 @@ pub fn OfficerStrip(
         let dx_md = drag_start_x.clone();
         let dp_md = drag_start_pos.clone();
         let pos_md = pos.clone();
-        let mousedown = Closure::<dyn Fn(web_sys::MouseEvent)>::new(move |e: web_sys::MouseEvent| {
-            e.prevent_default();
-            dragging_md.set(true);
-            dx_md.set(e.client_x());
-            dp_md.set(pos_md.get());
-            container_md.class_list().add_1("is-dragging").ok();
-        });
+        let mousedown =
+            Closure::<dyn Fn(web_sys::MouseEvent)>::new(move |e: web_sys::MouseEvent| {
+                e.prevent_default();
+                dragging_md.set(true);
+                dx_md.set(e.client_x());
+                dp_md.set(pos_md.get());
+                container_md.class_list().add_1("is-dragging").ok();
+            });
         container
             .add_event_listener_with_callback("mousedown", mousedown.as_ref().unchecked_ref())
             .ok();
@@ -132,16 +136,17 @@ pub fn OfficerStrip(
         let pos_mm = pos.clone();
         let half_mm = half_width.clone();
         let apply_mm = apply.clone();
-        let mousemove = Closure::<dyn Fn(web_sys::MouseEvent)>::new(move |e: web_sys::MouseEvent| {
-            if !dragging_mm.get() {
-                return;
-            }
-            let delta = e.client_x() - dx_mm.get();
-            let half = half_mm();
-            let p = wrap(dp_mm.get() - delta as f64, half);
-            pos_mm.set(p);
-            apply_mm(p);
-        });
+        let mousemove =
+            Closure::<dyn Fn(web_sys::MouseEvent)>::new(move |e: web_sys::MouseEvent| {
+                if !dragging_mm.get() {
+                    return;
+                }
+                let delta = e.client_x() - dx_mm.get();
+                let half = half_mm();
+                let p = wrap(dp_mm.get() - delta as f64, half);
+                pos_mm.set(p);
+                apply_mm(p);
+            });
         window
             .add_event_listener_with_callback("mousemove", mousemove.as_ref().unchecked_ref())
             .ok();
@@ -165,13 +170,14 @@ pub fn OfficerStrip(
         let dx_ts = drag_start_x.clone();
         let dp_ts = drag_start_pos.clone();
         let pos_ts = pos.clone();
-        let touchstart = Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |e: web_sys::TouchEvent| {
-            if let Some(touch) = e.touches().get(0) {
-                dragging_ts.set(true);
-                dx_ts.set(touch.client_x());
-                dp_ts.set(pos_ts.get());
-            }
-        });
+        let touchstart =
+            Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |e: web_sys::TouchEvent| {
+                if let Some(touch) = e.touches().get(0) {
+                    dragging_ts.set(true);
+                    dx_ts.set(touch.client_x());
+                    dp_ts.set(pos_ts.get());
+                }
+            });
         container
             .add_event_listener_with_callback("touchstart", touchstart.as_ref().unchecked_ref())
             .ok();
@@ -183,27 +189,29 @@ pub fn OfficerStrip(
         let pos_tm = pos.clone();
         let half_tm = half_width.clone();
         let apply_tm = apply.clone();
-        let touchmove = Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |e: web_sys::TouchEvent| {
-            if !dragging_tm.get() {
-                return;
-            }
-            if let Some(touch) = e.touches().get(0) {
-                let delta = touch.client_x() - dx_tm.get();
-                let half = half_tm();
-                let p = wrap(dp_tm.get() - delta as f64, half);
-                pos_tm.set(p);
-                apply_tm(p);
-            }
-        });
+        let touchmove =
+            Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |e: web_sys::TouchEvent| {
+                if !dragging_tm.get() {
+                    return;
+                }
+                if let Some(touch) = e.touches().get(0) {
+                    let delta = touch.client_x() - dx_tm.get();
+                    let half = half_tm();
+                    let p = wrap(dp_tm.get() - delta as f64, half);
+                    pos_tm.set(p);
+                    apply_tm(p);
+                }
+            });
         container
             .add_event_listener_with_callback("touchmove", touchmove.as_ref().unchecked_ref())
             .ok();
         touchmove.forget();
 
         let dragging_te = dragging.clone();
-        let touchend = Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |_: web_sys::TouchEvent| {
-            dragging_te.set(false);
-        });
+        let touchend =
+            Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |_: web_sys::TouchEvent| {
+                dragging_te.set(false);
+            });
         window
             .add_event_listener_with_callback("touchend", touchend.as_ref().unchecked_ref())
             .ok();

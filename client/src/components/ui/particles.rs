@@ -1,6 +1,6 @@
 use leptos::prelude::*;
-use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
 
 #[component]
 pub fn ParticleCanvas() -> impl IntoView {
@@ -15,8 +15,16 @@ pub fn ParticleCanvas() -> impl IntoView {
             return;
         };
 
-        let w = window.inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(1200.0) as u32;
-        let h = window.inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(800.0) as u32;
+        let w = window
+            .inner_width()
+            .ok()
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1200.0) as u32;
+        let h = window
+            .inner_height()
+            .ok()
+            .and_then(|v| v.as_f64())
+            .unwrap_or(800.0) as u32;
         canvas.set_width(w);
         canvas.set_height(h);
 
@@ -76,9 +84,15 @@ pub fn ParticleCanvas() -> impl IntoView {
                 p[0] += p[2];
                 p[1] += p[3];
 
-                if p[0] < -10.0 { p[0] = w_f + 10.0; }
-                if p[0] > w_f + 10.0 { p[0] = -10.0; }
-                if p[1] < -10.0 { p[1] = h_f + 10.0; }
+                if p[0] < -10.0 {
+                    p[0] = w_f + 10.0;
+                }
+                if p[0] > w_f + 10.0 {
+                    p[0] = -10.0;
+                }
+                if p[1] < -10.0 {
+                    p[1] = h_f + 10.0;
+                }
 
                 let opacity = 0.15 + 0.45 * ((t * 0.8 + p[5]).sin() * 0.5 + 0.5);
                 let size = p[4];

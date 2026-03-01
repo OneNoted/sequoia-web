@@ -1,6 +1,6 @@
 use leptos::prelude::*;
-use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
 
 /// Returns `(node_ref, is_visible)`.
 /// Attach `node_ref` to a `<div>` sentinel element; the signal flips `true`
@@ -30,9 +30,10 @@ pub fn use_intersection_observer(threshold: f64) -> (NodeRef<leptos::html::Div>,
         let opts = web_sys::IntersectionObserverInit::new();
         opts.set_threshold(&wasm_bindgen::JsValue::from_f64(threshold));
 
-        if let Ok(observer) =
-            web_sys::IntersectionObserver::new_with_options(callback.as_ref().unchecked_ref(), &opts)
-        {
+        if let Ok(observer) = web_sys::IntersectionObserver::new_with_options(
+            callback.as_ref().unchecked_ref(),
+            &opts,
+        ) {
             observer.observe(&el);
         }
 

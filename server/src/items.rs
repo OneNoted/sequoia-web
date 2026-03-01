@@ -2,7 +2,9 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 
-use sequoia_home_shared::items::{AspectSearchParams, ItemSearchParams, WynnAspect, WynnItemSummary};
+use sequoia_home_shared::items::{
+    AspectSearchParams, ItemSearchParams, WynnAspect, WynnItemSummary,
+};
 
 use crate::state::AppState;
 
