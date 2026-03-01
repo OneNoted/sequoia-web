@@ -264,8 +264,10 @@ async fn main() -> Result<()> {
     let config = BotConfig::from_env()?;
     let state = Arc::new(BotState::new(config.clone()));
 
-    let intents =
-        GatewayIntents::GUILD_MESSAGES | GatewayIntents::DIRECT_MESSAGES | GatewayIntents::GUILDS;
+    let intents = GatewayIntents::GUILD_MESSAGES
+        | GatewayIntents::DIRECT_MESSAGES
+        | GatewayIntents::GUILDS
+        | GatewayIntents::MESSAGE_CONTENT;
 
     let mut client = Client::builder(config.token, intents)
         .event_handler(Handler)
