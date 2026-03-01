@@ -4,7 +4,57 @@ set -euo pipefail
 # Start Postgres, then run server + client with hot reload.
 # Ctrl+C stops everything.
 
-trap 'kill 0; docker compose -f docker-compose.dev.yml down' EXIT
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+
+SERVER_PORT="${SERVER_PORT:-3001}"
+CLIENT_PORT="${CLIENT_PORT:-5000}"
+
+SERVER_WATCH_PID=""
+TRUNK_PID=""
+
+kill_port_listener() {
+  local port="$1"
+  local pids
+  pids="$(lsof -tiTCP:"$port" -sTCP:LISTEN || true)"
+  if [[ -z "$pids" ]]; then
+    return 0
+  fi
+
+  echo "Stopping stale listener(s) on port $port: $pids"
+  kill $pids 2>/dev/null || true
+  sleep 0.5
+
+  pids="$(lsof -tiTCP:"$port" -sTCP:LISTEN || true)"
+  if [[ -n "$pids" ]]; then
+    echo "Force stopping listener(s) on port $port: $pids"
+    kill -9 $pids 2>/dev/null || true
+  fi
+}
+
+cleanup() {
+  set +e
+
+  if [[ -n "$SERVER_WATCH_PID" ]]; then
+    kill "$SERVER_WATCH_PID" 2>/dev/null || true
+    pkill -P "$SERVER_WATCH_PID" 2>/dev/null || true
+  fi
+
+  if [[ -n "$TRUNK_PID" ]]; then
+    kill "$TRUNK_PID" 2>/dev/null || true
+    pkill -P "$TRUNK_PID" 2>/dev/null || true
+  fi
+
+  kill_port_listener "$SERVER_PORT"
+  kill_port_listener "$CLIENT_PORT"
+  docker compose -f docker-compose.dev.yml down
+}
+
+trap cleanup EXIT INT TERM
+
+echo "Checking for stale dev listeners..."
+kill_port_listener "$SERVER_PORT"
+kill_port_listener "$CLIENT_PORT"
 
 echo "Starting Postgres..."
 docker compose -f docker-compose.dev.yml up -d --wait
@@ -12,22 +62,25 @@ docker compose -f docker-compose.dev.yml up -d --wait
 echo "Starting server (cargo-watch)..."
 DATABASE_URL="postgres://sequoia:sequoia@localhost:5432/sequoia" \
 RUST_LOG="sequoia_home_server=debug" \
-PORT=3001 \
+PORT="$SERVER_PORT" \
 POLL_INTERVAL_SECS=300 \
 DISCORD_CLIENT_ID="${DISCORD_CLIENT_ID:-}" \
 DISCORD_CLIENT_SECRET="${DISCORD_CLIENT_SECRET:-}" \
-DISCORD_REDIRECT_URI="${DISCORD_REDIRECT_URI:-http://localhost:3001/api/auth/callback}" \
+DISCORD_REDIRECT_URI="${DISCORD_REDIRECT_URI:-http://localhost:${SERVER_PORT}/api/auth/callback}" \
 DISCORD_GUILD_ID="${DISCORD_GUILD_ID:-}" \
 EDITOR_ROLE_IDS="${EDITOR_ROLE_IDS:-}" \
 SESSION_SECRET="${SESSION_SECRET:-dev-secret-change-in-production-needs-to-be-long-enough!!}" \
-FRONTEND_URL="${FRONTEND_URL:-http://localhost:5000}" \
+FRONTEND_URL="${FRONTEND_URL:-http://localhost:${CLIENT_PORT}}" \
+INTERNAL_BOT_TOKEN="${INTERNAL_BOT_TOKEN:-dev-internal-bot-token}" \
 UPLOAD_DIR="${UPLOAD_DIR:-./uploads}" \
 cargo watch -C server -x run &
+SERVER_WATCH_PID=$!
 
 # Give the server a moment to start before Trunk tries to proxy
 sleep 3
 
 echo "Starting client (trunk serve)..."
-cd client && trunk serve &
+(cd client && trunk serve --port "$CLIENT_PORT") &
+TRUNK_PID=$!
 
-wait
+wait -n "$SERVER_WATCH_PID" "$TRUNK_PID"
