@@ -5,6 +5,8 @@ use std::time::Duration;
 
 const WYNNCRAFT_API: &str = "https://api.wynncraft.com/v3";
 const REQUEST_DELAY: Duration = Duration::from_millis(200);
+const MIN_POLL_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const DEFAULT_RETRY_AFTER_SECS: u64 = 5;
 
 /// Guild response — we only need the member usernames from all ranks.
 #[derive(Deserialize)]
@@ -58,12 +60,67 @@ pub async fn start_poller(db: PgPool, interval_secs: u64) {
         .build()
         .expect("Failed to build HTTP client");
 
-    // Run immediately on startup, then on interval
+    let requested_interval = Duration::from_secs(interval_secs);
+    let effective_interval = std::cmp::max(requested_interval, MIN_POLL_INTERVAL);
+
+    if requested_interval < MIN_POLL_INTERVAL {
+        tracing::warn!(
+            "POLL_INTERVAL_SECS={} is below the enforced minimum ({}s); using {}s",
+            interval_secs,
+            MIN_POLL_INTERVAL.as_secs(),
+            effective_interval.as_secs()
+        );
+    }
+
+    // Poll no more than once per effective interval, even across restarts.
     loop {
+        match next_poll_delay_from_db(&db, effective_interval).await {
+            Ok(Some(wait)) => {
+                tracing::info!(
+                    "Skipping player poll: last successful update is recent (next in {}s)",
+                    wait.as_secs()
+                );
+                tokio::time::sleep(wait).await;
+                continue;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!("Failed to read last poll time from DB, proceeding anyway: {e}");
+            }
+        }
+
         if let Err(e) = poll_once(&client, &db).await {
             tracing::error!("Player poll failed: {e}");
         }
-        tokio::time::sleep(Duration::from_secs(interval_secs)).await;
+        tokio::time::sleep(effective_interval).await;
+    }
+}
+
+async fn next_poll_delay_from_db(
+    db: &PgPool,
+    interval: Duration,
+) -> Result<Option<Duration>, sqlx::Error> {
+    let latest_update: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT MAX(updated_at) FROM player_data")
+            .fetch_one(db)
+            .await?;
+
+    Ok(next_poll_delay(latest_update, chrono::Utc::now(), interval))
+}
+
+fn next_poll_delay(
+    latest_update: Option<chrono::DateTime<chrono::Utc>>,
+    now: chrono::DateTime<chrono::Utc>,
+    interval: Duration,
+) -> Option<Duration> {
+    let latest = latest_update?;
+    let elapsed = now.signed_duration_since(latest);
+    let elapsed_std = elapsed.to_std().unwrap_or(Duration::ZERO);
+
+    if elapsed_std >= interval {
+        None
+    } else {
+        Some(interval - elapsed_std)
     }
 }
 
@@ -112,6 +169,15 @@ async fn poll_once(
                     failed += 1;
                 }
             },
+            Ok(resp) if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS => {
+                failed += 1;
+                let retry_after = retry_after_delay(&resp);
+                tracing::warn!(
+                    "Player {username}: HTTP 429 Too Many Requests (backing off for {}s)",
+                    retry_after.as_secs()
+                );
+                tokio::time::sleep(retry_after).await;
+            }
             Ok(resp) => {
                 tracing::warn!("Player {username}: HTTP {}", resp.status());
                 failed += 1;
@@ -127,6 +193,21 @@ async fn poll_once(
 
     tracing::info!("Poll complete: {success} succeeded, {failed} failed");
     Ok(())
+}
+
+fn retry_after_delay(resp: &reqwest::Response) -> Duration {
+    let header_value = resp
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok());
+    parse_retry_after(header_value)
+}
+
+fn parse_retry_after(value: Option<&str>) -> Duration {
+    value
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(Duration::from_secs)
+        .unwrap_or(Duration::from_secs(DEFAULT_RETRY_AFTER_SECS))
 }
 
 fn collect_members(rank: &HashMap<String, MemberStub>, out: &mut Vec<(String, String)>) {
@@ -186,6 +267,7 @@ async fn upsert_player(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
 
     #[test]
     fn collect_members_appends_all_name_uuid_pairs() {
@@ -210,5 +292,60 @@ mod tests {
         assert!(out.contains(&("Alice".to_string(), "uuid-a".to_string())));
         assert!(out.contains(&("Bob".to_string(), "uuid-b".to_string())));
         assert!(out.contains(&("Existing".to_string(), "uuid-e".to_string())));
+    }
+
+    #[test]
+    fn next_poll_delay_returns_none_when_no_prior_update_exists() {
+        let now = chrono::Utc::now();
+        assert_eq!(next_poll_delay(None, now, Duration::from_secs(3600)), None);
+    }
+
+    #[test]
+    fn next_poll_delay_returns_remaining_when_last_update_is_recent() {
+        let now = chrono::Utc
+            .with_ymd_and_hms(2026, 3, 1, 12, 0, 0)
+            .single()
+            .expect("valid timestamp");
+        let latest = chrono::Utc
+            .with_ymd_and_hms(2026, 3, 1, 11, 45, 0)
+            .single()
+            .expect("valid timestamp");
+
+        let delay = next_poll_delay(Some(latest), now, Duration::from_secs(3600));
+        assert_eq!(delay, Some(Duration::from_secs(45 * 60)));
+    }
+
+    #[test]
+    fn next_poll_delay_returns_none_when_interval_has_elapsed() {
+        let now = chrono::Utc
+            .with_ymd_and_hms(2026, 3, 1, 12, 0, 0)
+            .single()
+            .expect("valid timestamp");
+        let latest = chrono::Utc
+            .with_ymd_and_hms(2026, 3, 1, 10, 30, 0)
+            .single()
+            .expect("valid timestamp");
+
+        assert_eq!(
+            next_poll_delay(Some(latest), now, Duration::from_secs(3600)),
+            None
+        );
+    }
+
+    #[test]
+    fn parse_retry_after_uses_header_seconds_when_present() {
+        assert_eq!(parse_retry_after(Some("12")), Duration::from_secs(12));
+    }
+
+    #[test]
+    fn parse_retry_after_falls_back_to_default_for_invalid_values() {
+        assert_eq!(
+            parse_retry_after(Some("not-a-number")),
+            Duration::from_secs(DEFAULT_RETRY_AFTER_SECS)
+        );
+        assert_eq!(
+            parse_retry_after(None),
+            Duration::from_secs(DEFAULT_RETRY_AFTER_SECS)
+        );
     }
 }

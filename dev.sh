@@ -83,7 +83,7 @@ echo "Starting server (cargo-watch)..."
 DATABASE_URL="postgres://sequoia:sequoia@localhost:5432/sequoia" \
 RUST_LOG="sequoia_home_server=debug" \
 PORT="$SERVER_PORT" \
-POLL_INTERVAL_SECS=300 \
+POLL_INTERVAL_SECS=3600 \
 DISCORD_CLIENT_ID="${DISCORD_CLIENT_ID:-}" \
 DISCORD_CLIENT_SECRET="${DISCORD_CLIENT_SECRET:-}" \
 DISCORD_REDIRECT_URI="${DISCORD_REDIRECT_URI:-http://localhost:${SERVER_PORT}/api/auth/callback}" \
