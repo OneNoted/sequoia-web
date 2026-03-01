@@ -1,0 +1,263 @@
+use std::collections::HashMap;
+
+use super::build::BuildDefinition;
+use super::damage::{calculate_melee_damage, calculate_spell_damage, melee_dps};
+use super::defense::{aggregate_element_defenses, calculate_ehp, calculate_health_regen};
+use super::item::BuilderItem;
+use super::powders::{armor_powder_stats, check_powder_specials};
+use super::skill_points::{level_to_available_sp, level_to_base_hp, skill_points_to_percentage};
+use super::spells::{calculate_spell_cost, class_spells};
+use super::stats::{BuildStats, PowderSpecialActive, SpellDamage};
+use super::types::{AttackSpeed, Element, EquipmentSlot};
+
+/// Main build calculation function. Pure, no side effects.
+pub fn calculate_build(
+    def: &BuildDefinition,
+    items: &HashMap<String, BuilderItem>,
+) -> BuildStats {
+    let mut stats = BuildStats::default();
+
+    // Collect equipped items
+    let equipped: Vec<(EquipmentSlot, &BuilderItem)> = EquipmentSlot::ALL
+        .iter()
+        .filter_map(|&slot| {
+            def.equipment[slot.index()]
+                .as_ref()
+                .and_then(|name| items.get(name))
+                .map(|item| (slot, item))
+        })
+        .collect();
+
+    // ── Skill points ──
+    let available_sp = level_to_available_sp(def.level);
+    stats.available_skill_points = available_sp;
+    stats.assigned_skill_points = def.skill_points;
+
+    // Total SP = manual + item bonuses
+    let mut total_sp = def.skill_points;
+    for (_, item) in &equipped {
+        for i in 0..5 {
+            total_sp[i] += item.skill_bonuses[i];
+        }
+    }
+    stats.total_skill_points = total_sp;
+
+    let assigned_total: i32 = def.skill_points.iter().sum();
+    stats.remaining_skill_points = available_sp - assigned_total;
+
+    // ── Warnings ──
+    if assigned_total > available_sp {
+        stats
+            .warnings
+            .push(format!("Over-allocated SP: {assigned_total}/{available_sp}"));
+    }
+
+    // Check item requirements
+    for (slot, item) in &equipped {
+        if item.requirements.level > def.level as i32 {
+            stats.warnings.push(format!(
+                "{}: requires level {}",
+                slot.label(),
+                item.requirements.level
+            ));
+        }
+        for i in 0..5 {
+            if item.requirements.skills[i] > total_sp[i] {
+                stats.warnings.push(format!(
+                    "{}: requires {} {}",
+                    slot.label(),
+                    item.requirements.skills[i],
+                    Element::ALL[i].short_name()
+                ));
+            }
+        }
+    }
+
+    // ── HP ──
+    let base_hp = level_to_base_hp(def.level);
+    let armor_hp: i32 = equipped.iter().map(|(_, item)| item.base_health).sum();
+    let id_hp = aggregate_id(&equipped, "rawHealth");
+    let hp_pct = aggregate_id(&equipped, "healthBonus");
+    let raw_hp = base_hp + armor_hp + id_hp;
+    stats.hp = ((raw_hp as f64) * (1.0 + hp_pct as f64 / 100.0)).round() as i32;
+
+    // ── Aggregate identifications ──
+    let mut id_totals: HashMap<String, i32> = HashMap::new();
+    for (_, item) in &equipped {
+        for (key, range) in &item.identifications {
+            *id_totals.entry(key.clone()).or_default() += range.raw;
+        }
+    }
+
+    // ── Element defenses ──
+    let base_defs: Vec<[i32; 5]> = equipped.iter().map(|(_, item)| item.base_defenses).collect();
+
+    // Powder defense bonuses/penalties (armor only)
+    let mut powder_def_bonus = [0i32; 5];
+    let mut powder_def_penalty = [0i32; 5];
+    for &slot in &[
+        EquipmentSlot::Helmet,
+        EquipmentSlot::Chestplate,
+        EquipmentSlot::Leggings,
+        EquipmentSlot::Boots,
+    ] {
+        for powder in &def.powders[slot.index()] {
+            let pstats = armor_powder_stats(powder);
+            powder_def_bonus[powder.element.index()] += pstats.defense_bonus;
+            let opposing_idx = powder.element.opposing().index();
+            powder_def_penalty[opposing_idx] += pstats.opposing_penalty;
+        }
+    }
+
+    let id_def_raw = [
+        *id_totals.get("rawEarthDefence").unwrap_or(&0),
+        *id_totals.get("rawThunderDefence").unwrap_or(&0),
+        *id_totals.get("rawWaterDefence").unwrap_or(&0),
+        *id_totals.get("rawFireDefence").unwrap_or(&0),
+        *id_totals.get("rawAirDefence").unwrap_or(&0),
+    ];
+    let id_def_pct = [
+        *id_totals.get("earthDefence").unwrap_or(&0),
+        *id_totals.get("thunderDefence").unwrap_or(&0),
+        *id_totals.get("waterDefence").unwrap_or(&0),
+        *id_totals.get("fireDefence").unwrap_or(&0),
+        *id_totals.get("airDefence").unwrap_or(&0),
+    ];
+
+    let (elem_raw, elem_pct) = aggregate_element_defenses(
+        &base_defs,
+        &powder_def_bonus,
+        &powder_def_penalty,
+        &id_def_raw,
+        &id_def_pct,
+    );
+    stats.element_defense_raw = elem_raw;
+    stats.element_defense_pct = elem_pct;
+
+    // ── EHP ──
+    stats.ehp = calculate_ehp(stats.hp, &total_sp, &elem_pct);
+
+    // ── Health regen ──
+    stats.health_regen_raw = *id_totals.get("rawHealthRegen").unwrap_or(&0);
+    stats.health_regen_pct = *id_totals.get("healthRegen").unwrap_or(&0);
+    stats.effective_health_regen =
+        calculate_health_regen(stats.health_regen_raw, stats.health_regen_pct, 0);
+
+    // ── Utility stats ──
+    stats.mana_regen = *id_totals.get("rawManaRegen").unwrap_or(&0);
+    stats.mana_steal = *id_totals.get("manaSteal").unwrap_or(&0);
+    stats.life_steal = *id_totals.get("lifeSteal").unwrap_or(&0);
+    stats.walk_speed = *id_totals.get("walkSpeed").unwrap_or(&0);
+    stats.sprint = *id_totals.get("sprint").unwrap_or(&0);
+    stats.soul_points = *id_totals.get("soulPointRegen").unwrap_or(&0);
+    stats.xp_bonus = *id_totals.get("xpBonus").unwrap_or(&0);
+    stats.loot_bonus = *id_totals.get("lootBonus").unwrap_or(&0);
+    stats.loot_quality = *id_totals.get("lootQuality").unwrap_or(&0);
+    stats.stealing = *id_totals.get("stealing").unwrap_or(&0);
+    stats.thorns = *id_totals.get("thorns").unwrap_or(&0);
+    stats.reflection = *id_totals.get("reflection").unwrap_or(&0);
+    stats.exploding = *id_totals.get("exploding").unwrap_or(&0);
+    stats.poison = *id_totals.get("poison").unwrap_or(&0);
+
+    // ── Damage calculations ──
+    let weapon = equipped.iter().find(|(s, _)| *s == EquipmentSlot::Weapon);
+
+    if let Some((_, weapon_item)) = weapon {
+        let attack_speed = weapon_item.attack_speed.unwrap_or(AttackSpeed::Normal);
+        let weapon_powders = &def.powders[EquipmentSlot::Weapon.index()];
+
+        // Aggregate damage IDs
+        let raw_melee = *id_totals.get("rawMainAttackDamage").unwrap_or(&0);
+        let pct_damage = *id_totals.get("mainAttackDamage").unwrap_or(&0);
+        let raw_damage = *id_totals.get("rawDamage").unwrap_or(&0);
+        let element_damage_pcts = [
+            *id_totals.get("earthDamage").unwrap_or(&0),
+            *id_totals.get("thunderDamage").unwrap_or(&0),
+            *id_totals.get("waterDamage").unwrap_or(&0),
+            *id_totals.get("fireDamage").unwrap_or(&0),
+            *id_totals.get("airDamage").unwrap_or(&0),
+        ];
+
+        // Melee damage
+        stats.melee_damage = calculate_melee_damage(
+            &weapon_item.base_damages,
+            attack_speed,
+            weapon_powders,
+            &total_sp,
+            raw_melee,
+            pct_damage,
+            &element_damage_pcts,
+            raw_damage,
+        );
+        stats.melee_dps = melee_dps(&stats.melee_damage, attack_speed);
+
+        // ── Spell damage ──
+        let spells = class_spells(def.class);
+        let raw_spell = *id_totals.get("rawSpellDamage").unwrap_or(&0);
+        let pct_spell = *id_totals.get("spellDamage").unwrap_or(&0);
+        let int_pct = skill_points_to_percentage(total_sp[2]); // Water = INT
+        let raw_cost_reduction = *id_totals.get("rawSpellCost").unwrap_or(&0);
+
+        for (i, spell_def) in spells.iter().enumerate() {
+            let breakdown = calculate_spell_damage(
+                spell_def,
+                &weapon_item.base_damages,
+                attack_speed,
+                weapon_powders,
+                &total_sp,
+                raw_spell,
+                pct_damage,
+                &element_damage_pcts,
+                pct_spell,
+            );
+
+            let cost = calculate_spell_cost(spell_def.base_cost, int_pct, raw_cost_reduction);
+
+            let total_min = breakdown.total_min * spell_def.hits as f64;
+            let total_max = breakdown.total_max * spell_def.hits as f64;
+
+            stats.spells[i] = SpellDamage {
+                name: spell_def.name.to_string(),
+                cost,
+                damage: breakdown,
+                hits: spell_def.hits,
+                total_damage_min: total_min,
+                total_damage_max: total_max,
+                dps: (total_min + total_max) / 2.0,
+            };
+        }
+
+        // ── Powder specials ──
+        let specials = check_powder_specials(weapon_powders);
+        for special in specials {
+            let qualifying: usize = weapon_powders
+                .iter()
+                .filter(|p| p.element == special.element && p.tier >= 4)
+                .count();
+            stats.powder_specials.push(PowderSpecialActive {
+                name: special.name.to_string(),
+                element: special.element.name().to_string(),
+                damage: special.base_damage + special.per_powder_damage * qualifying as f64,
+                duration: special.duration,
+            });
+        }
+    }
+
+    // ── Identification summary ──
+    let mut id_list: Vec<(String, i32)> = id_totals
+        .into_iter()
+        .filter(|(_, v)| *v != 0)
+        .collect();
+    id_list.sort_by(|a, b| a.0.cmp(&b.0));
+    stats.identifications = id_list;
+
+    stats
+}
+
+fn aggregate_id(equipped: &[(EquipmentSlot, &BuilderItem)], key: &str) -> i32 {
+    equipped
+        .iter()
+        .filter_map(|(_, item)| item.identifications.get(key))
+        .map(|range| range.raw)
+        .sum()
+}
