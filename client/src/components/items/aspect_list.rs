@@ -15,6 +15,18 @@ const DUNGEON_NAMES: &[(&str, &str, &str)] = &[
     ),
 ];
 
+const KNOWN_NORI_ASPECT_ICONS: &[&str] = &[
+    "aspect_archer.gif",
+    "aspect_mage.gif",
+    "aspect_shaman.gif",
+    "aspect_warrior.gif",
+    "static_archer.png",
+    "static_assassin.png",
+    "static_mage.png",
+    "static_shaman.png",
+    "static_warrior.png",
+];
+
 fn rarity_color(rarity: &str) -> &'static str {
     match rarity {
         "Mythic" => "#aa00aa",
@@ -31,9 +43,21 @@ fn icon_to_class(icon: &str) -> Option<&str> {
     stem.split_once('_').map(|(_, class)| class)
 }
 
+fn is_simple_icon_filename(icon: &str) -> bool {
+    icon.bytes().all(|b| {
+        b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.'
+    })
+}
+
 /// Resolve local icon path for an aspect based on its nori.fish icon filename.
 fn resolve_aspect_icon(icon: &Option<String>) -> Option<String> {
     let icon_str = icon.as_deref()?;
+    if !is_simple_icon_filename(icon_str) {
+        return None;
+    }
+    if KNOWN_NORI_ASPECT_ICONS.contains(&icon_str) {
+        return Some(format!("/images/wynn/aspects/{icon_str}"));
+    }
     let class = icon_to_class(icon_str)?;
     Some(format!("/images/wynn/aspects/{class}.png"))
 }
@@ -231,10 +255,30 @@ mod tests {
     }
 
     #[test]
-    fn resolve_aspect_icon_builds_local_path_or_none() {
+    fn resolve_aspect_icon_prefers_exact_local_file_for_known_nori_icons() {
+        assert_eq!(
+            resolve_aspect_icon(&Some("aspect_mage.gif".to_string())),
+            Some("/images/wynn/aspects/aspect_mage.gif".to_string())
+        );
         assert_eq!(
             resolve_aspect_icon(&Some("static_archer.png".to_string())),
+            Some("/images/wynn/aspects/static_archer.png".to_string())
+        );
+    }
+
+    #[test]
+    fn resolve_aspect_icon_falls_back_to_legacy_class_icon_for_unknown_simple_name() {
+        assert_eq!(
+            resolve_aspect_icon(&Some("legacy_archer.png".to_string())),
             Some("/images/wynn/aspects/archer.png".to_string())
+        );
+    }
+
+    #[test]
+    fn resolve_aspect_icon_rejects_unsafe_names_and_handles_none() {
+        assert_eq!(
+            resolve_aspect_icon(&Some("../../static_archer.png".to_string())),
+            None
         );
         assert_eq!(resolve_aspect_icon(&Some("invalid.png".to_string())), None);
         assert_eq!(resolve_aspect_icon(&None), None);
