@@ -3,11 +3,12 @@ use sequoia_home_shared::items::AspectSearchParams;
 
 use crate::api::items::fetch_aspects;
 
-const DUNGEON_NAMES: &[(&str, &str)] = &[
-    ("TNA", "The Nameless Anomaly"),
-    ("TCC", "The Canyon Colossus"),
-    ("NOL", "Nexus of Light"),
-    ("NOTG", "Nest of the Grootslang"),
+/// (code, full name, raid icon path)
+const DUNGEON_NAMES: &[(&str, &str, &str)] = &[
+    ("TNA", "The Nameless Anomaly", "/images/wynn/raids/tna.png"),
+    ("TCC", "The Canyon Colossus", "/images/wynn/raids/tcc.png"),
+    ("NOL", "Nexus of Light", "/images/wynn/raids/nol.png"),
+    ("NOTG", "Nest of the Grootslang", "/images/wynn/raids/notg.png"),
 ];
 
 fn rarity_color(rarity: &str) -> &'static str {
@@ -105,10 +106,10 @@ pub fn AspectList() -> impl IntoView {
                     let result = aspects.await;
                     match result {
                         Ok(aspect_list) => {
-                            // Group by dungeon
-                            let mut grouped: Vec<(String, String, Vec<(String, String, Option<String>)>)> = Vec::new();
+                            // Group by dungeon, now with raid icon
+                            let mut grouped: Vec<(String, String, String, Vec<(String, String, Option<String>)>)> = Vec::new();
 
-                            for (code, full_name) in DUNGEON_NAMES {
+                            for (code, full_name, raid_icon) in DUNGEON_NAMES {
                                 let dungeon_aspects: Vec<(String, String, Option<String>)> = aspect_list
                                     .iter()
                                     .filter(|a| a.dungeon == *code)
@@ -116,7 +117,7 @@ pub fn AspectList() -> impl IntoView {
                                     .collect();
 
                                 if !dungeon_aspects.is_empty() {
-                                    grouped.push((code.to_string(), full_name.to_string(), dungeon_aspects));
+                                    grouped.push((code.to_string(), full_name.to_string(), raid_icon.to_string(), dungeon_aspects));
                                 }
                             }
 
@@ -132,12 +133,17 @@ pub fn AspectList() -> impl IntoView {
 
                             view! {
                                 <div class="space-y-5">
-                                    {grouped.into_iter().map(|(code, full_name, dungeon_aspects)| {
+                                    {grouped.into_iter().map(|(code, full_name, raid_icon, dungeon_aspects)| {
                                         let aspect_count = dungeon_aspects.len();
                                         view! {
                                             <div class="bg-surface rounded-lg border border-border-subtle">
-                                                // Dungeon header
-                                                <div class="px-4 py-3 flex items-center gap-3 border-b border-border-subtle/50">
+                                                // Dungeon header with raid boss icon
+                                                <div class="px-4 py-2.5 flex items-center gap-3 border-b border-border-subtle/50">
+                                                    <img
+                                                        src=raid_icon
+                                                        alt=""
+                                                        class="w-7 h-7 object-contain flex-shrink-0"
+                                                    />
                                                     <span class="font-display text-[0.7rem] text-gold tracking-widest">
                                                         {code.clone()}
                                                     </span>
