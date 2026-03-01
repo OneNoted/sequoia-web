@@ -53,6 +53,14 @@ cleanup() {
 
 trap cleanup EXIT INT TERM
 
+if [[ -f .env ]]; then
+  echo "Loading environment from .env..."
+  set -a
+  # shellcheck disable=SC1091
+  source .env
+  set +a
+fi
+
 echo "Checking for stale dev listeners..."
 kill_port_listener "$SERVER_PORT"
 kill_port_listener "$CLIENT_PORT"
