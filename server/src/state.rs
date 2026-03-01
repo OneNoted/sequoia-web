@@ -2,6 +2,8 @@ use oauth2::basic::BasicClient;
 use oauth2::{EndpointNotSet, EndpointSet};
 use sqlx::PgPool;
 
+use crate::config::Environment;
+
 pub type OAuthClient =
     BasicClient<EndpointSet, EndpointNotSet, EndpointNotSet, EndpointNotSet, EndpointSet>;
 
@@ -13,4 +15,5 @@ pub struct AppState {
     pub editor_role_ids: Vec<String>,
     pub frontend_url: String,
     pub upload_dir: String,
+    pub environment: Environment,
 }

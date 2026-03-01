@@ -1,7 +1,13 @@
-use axum::extract::{FromRef, FromRequestParts, Query, State};
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::Instant;
+
+use axum::extract::{ConnectInfo, FromRef, FromRequestParts, Query, State};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
-use axum::response::{IntoResponse, Redirect};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use oauth2::{
@@ -10,16 +16,21 @@ use oauth2::{
 };
 use oauth2::basic::BasicClient;
 use serde::Deserialize;
+use tokio::sync::Mutex;
 use tower_sessions::Session;
 
 use sequoia_home_shared::UserInfo;
 
+use crate::config::Environment;
 use crate::state::AppState;
 
 const DISCORD_AUTH_URL: &str = "https://discord.com/api/oauth2/authorize";
 const DISCORD_TOKEN_URL: &str = "https://discord.com/api/oauth2/token";
 const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
 const SESSION_USER_KEY: &str = "discord_id";
+
+const RATE_LIMIT_MAX_REQUESTS: u32 = 10;
+const RATE_LIMIT_WINDOW_SECS: u64 = 60;
 
 /// Build the OAuth2 client from config values.
 pub fn build_oauth_client(
@@ -34,13 +45,57 @@ pub fn build_oauth_client(
         .set_redirect_uri(RedirectUrl::new(redirect_uri.to_string()).expect("Invalid redirect URI"))
 }
 
-pub fn router() -> Router<AppState> {
-    Router::new()
+pub fn router(environment: Environment) -> Router<AppState> {
+    let rate_limiter = Arc::new(Mutex::new(HashMap::<IpAddr, Vec<Instant>>::new()));
+
+    let mut router = Router::new()
         .route("/discord", get(discord_login))
         .route("/callback", get(discord_callback))
         .route("/me", get(get_me))
         .route("/logout", axum::routing::post(logout))
-        .route("/dev-login", axum::routing::post(dev_login))
+        .route_layer(middleware::from_fn_with_state(
+            rate_limiter,
+            rate_limit_middleware,
+        ));
+
+    if !environment.is_production() {
+        router = router.route("/dev-login", axum::routing::post(dev_login));
+    }
+
+    router
+}
+
+// ─── Rate limiting middleware ────────────────────────────────────
+
+async fn rate_limit_middleware(
+    State(limiter): State<Arc<Mutex<HashMap<IpAddr, Vec<Instant>>>>>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    let ip = request
+        .extensions()
+        .get::<ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0.ip())
+        .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
+
+    let now = Instant::now();
+    let window = std::time::Duration::from_secs(RATE_LIMIT_WINDOW_SECS);
+
+    {
+        let mut map = limiter.lock().await;
+        let timestamps = map.entry(ip).or_default();
+
+        // Remove expired entries
+        timestamps.retain(|t| now.duration_since(*t) < window);
+
+        if timestamps.len() >= RATE_LIMIT_MAX_REQUESTS as usize {
+            return StatusCode::TOO_MANY_REQUESTS.into_response();
+        }
+
+        timestamps.push(now);
+    }
+
+    next.run(request).await
 }
 
 // ─── Handlers ────────────────────────────────────────────────────
@@ -192,16 +247,11 @@ async fn logout(session: Session) -> StatusCode {
 }
 
 /// POST /api/auth/dev-login — dev-only: create a fake user with editor perms.
-/// Only works when DISCORD_GUILD_ID is empty (i.e. no real OAuth configured).
+/// Only registered in Development environment.
 async fn dev_login(
     State(state): State<AppState>,
     session: Session,
 ) -> Result<Json<UserInfo>, StatusCode> {
-    // Guard: only allow when OAuth is not configured
-    if !state.discord_guild_id.is_empty() {
-        return Err(StatusCode::NOT_FOUND);
-    }
-
     let dev_id = "dev-user-0";
     let dev_username = "DevEditor";
 

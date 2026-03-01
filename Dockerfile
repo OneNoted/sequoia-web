@@ -29,16 +29,23 @@ RUN cargo build --release --bin sequoia-home-server
 
 # ── Stage 3: Runtime ──
 FROM debian:bookworm-slim AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
+
+RUN groupadd -r sequoia && useradd -r -g sequoia -s /bin/false sequoia
 
 COPY --from=server-build /build/target/release/sequoia-home-server /usr/local/bin/
 COPY --from=client-build /build/client/dist /app/dist
 
-RUN mkdir -p /app/uploads
+RUN mkdir -p /app/uploads && chown -R sequoia:sequoia /app
 
 ENV CLIENT_DIST_DIR=/app/dist
 ENV PORT=3000
 ENV UPLOAD_DIR=/app/uploads
 
 EXPOSE 3000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD curl -f http://localhost:3000/api/health || exit 1
+
+USER sequoia
 CMD ["sequoia-home-server"]

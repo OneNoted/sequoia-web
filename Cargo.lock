@@ -2585,6 +2585,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tokio",
+ "tower",
  "tower-http",
  "tower-sessions",
  "tower-sessions-sqlx-store",

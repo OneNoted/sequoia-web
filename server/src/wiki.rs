@@ -1,9 +1,10 @@
+use axum::body::Body;
 use axum::extract::{Multipart, Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
-use tower_http::services::ServeDir;
 use tower_sessions::Session;
 
 use sequoia_home_shared::{
@@ -17,7 +18,7 @@ use crate::state::AppState;
 const SESSION_USER_KEY: &str = "discord_id";
 const MAX_UPLOAD_SIZE: usize = 5 * 1024 * 1024; // 5 MB
 
-pub fn router(upload_dir: &str) -> Router<AppState> {
+pub fn router() -> Router<AppState> {
     Router::new()
         .route("/articles", get(list_articles).post(create_article))
         .route(
@@ -26,7 +27,7 @@ pub fn router(upload_dir: &str) -> Router<AppState> {
         )
         .route("/articles/{slug}/revisions", get(get_revisions))
         .route("/upload", post(upload_image))
-        .nest_service("/uploads", ServeDir::new(upload_dir))
+        .route("/uploads/{filename}", get(serve_upload))
 }
 
 // ─── Query params ────────────────────────────────────────────────
@@ -286,6 +287,36 @@ async fn upload_image(
     }
 
     Err(StatusCode::BAD_REQUEST)
+}
+
+/// GET /api/wiki/uploads/{filename} — serve uploaded file (requires login)
+async fn serve_upload(
+    State(state): State<AppState>,
+    session: Session,
+    Path(filename): Path<String>,
+) -> Result<Response, StatusCode> {
+    require_login(&session).await?;
+
+    // Sanitize filename: reject path traversal
+    if filename.contains("..") || filename.contains('/') || filename.contains('\\') {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    let path = std::path::Path::new(&state.upload_dir).join(&filename);
+    let data = tokio::fs::read(&path).await.map_err(|_| StatusCode::NOT_FOUND)?;
+
+    let content_type = match path.extension().and_then(|e| e.to_str()) {
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("png") => "image/png",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        _ => "application/octet-stream",
+    };
+
+    Ok(axum::response::Response::builder()
+        .header(header::CONTENT_TYPE, content_type)
+        .body(Body::from(data))
+        .unwrap())
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────
