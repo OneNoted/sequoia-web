@@ -30,7 +30,3 @@ Thumbs.db
 *.swp
 *.swo
 *~
-
-# Local agent notes
-AGENTS.md
-CLAUDE.md
