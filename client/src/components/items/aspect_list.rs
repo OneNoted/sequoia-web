@@ -51,11 +51,6 @@ pub fn AspectList() -> impl IntoView {
 
     view! {
         <div>
-            // Intro text
-            <p class="text-xs text-text-dim mb-4 leading-relaxed max-w-xl">
-                "Aspects are rare loot drops from Wynncraft raids. Filter by rarity to find specific aspect pools."
-            </p>
-
             // Rarity filter buttons
             <div class="flex gap-2 mb-6">
                 {[("All", None), ("Mythic", Some("Mythic")), ("Fabled", Some("Fabled")), ("Legendary", Some("Legendary"))].into_iter().map(|(label, filter_val)| {
