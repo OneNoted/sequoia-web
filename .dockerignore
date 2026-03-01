@@ -1,0 +1,30 @@
+# VCS metadata
+.git
+.jj
+
+# Secrets and local config
+.env
+.env.*
+!.env.example
+
+# Build artifacts
+target
+dist
+client/dist
+client/.trunk
+
+# Runtime data
+uploads
+tmp
+*.log
+*.pid
+
+# Editor and OS files
+.DS_Store
+Thumbs.db
+.vscode
+.idea
+
+# Local agent notes
+AGENTS.md
+CLAUDE.md

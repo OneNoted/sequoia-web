@@ -1,5 +1,36 @@
-/target
-/dist
-/client/dist
+# Build outputs
+/target/
+/dist/
+/client/dist/
+/client/.trunk/
+
+# Runtime and local data
+/uploads/
+/tmp/
+*.log
+*.pid
+
+# Environment and secrets
 .env
-uploads/
+.env.*
+!.env.example
+
+# Local databases and caches
+*.db
+*.sqlite
+*.sqlite3
+.cache/
+.direnv/
+
+# Editor and OS files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Local agent notes
+AGENTS.md
+CLAUDE.md
