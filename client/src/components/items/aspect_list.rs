@@ -20,10 +20,9 @@ fn rarity_color(rarity: &str) -> &'static str {
 }
 
 /// Extract class name from nori.fish icon filename.
-/// e.g. "static_warrior.png" → "warrior", "aspect_mage.gif" → "mage"
+/// e.g. "static_warrior.png" -> "warrior", "aspect_mage.gif" -> "mage"
 fn icon_to_class(icon: &str) -> Option<&str> {
     let stem = icon.rsplit_once('.').map(|(s, _)| s).unwrap_or(icon);
-    // Format: "static_{class}" or "aspect_{class}"
     stem.split_once('_').map(|(_, class)| class)
 }
 
@@ -106,7 +105,7 @@ pub fn AspectList() -> impl IntoView {
                     let result = aspects.await;
                     match result {
                         Ok(aspect_list) => {
-                            // Group by dungeon, now including icon
+                            // Group by dungeon
                             let mut grouped: Vec<(String, String, Vec<(String, String, Option<String>)>)> = Vec::new();
 
                             for (code, full_name) in DUNGEON_NAMES {
@@ -132,7 +131,7 @@ pub fn AspectList() -> impl IntoView {
                             }
 
                             view! {
-                                <div class="space-y-4">
+                                <div class="space-y-5">
                                     {grouped.into_iter().map(|(code, full_name, dungeon_aspects)| {
                                         let aspect_count = dungeon_aspects.len();
                                         view! {
@@ -150,26 +149,39 @@ pub fn AspectList() -> impl IntoView {
                                                         {format!("{aspect_count}")}
                                                     </span>
                                                 </div>
-                                                // Aspect badges with icons
-                                                <div class="px-4 py-3 flex flex-wrap gap-1.5">
+                                                // Aspect icon grid — inventory slot style
+                                                <div class="px-4 py-4 flex flex-wrap gap-2">
                                                     {dungeon_aspects.into_iter().map(|(name, rarity, icon)| {
                                                         let color = rarity_color(&rarity);
                                                         let icon_path = resolve_aspect_icon(&icon);
                                                         view! {
-                                                            <span
-                                                                class="inline-flex items-center gap-1.5 text-[0.7rem] px-2 py-1 rounded-md font-display tracking-wide transition-colors duration-150 hover:brightness-125"
-                                                                style=format!("color: {color}; background: {color}08; border: 1px solid {color}25")
+                                                            <div
+                                                                class="aspect-slot group relative"
+                                                                style=format!("--slot-color: {color}")
                                                             >
-                                                                {icon_path.map(|path| view! {
-                                                                    <img
-                                                                        src=path
-                                                                        alt=""
-                                                                        class="w-4 h-4 object-contain flex-shrink-0"
-                                                                        style="image-rendering: pixelated"
-                                                                    />
-                                                                })}
-                                                                {name}
-                                                            </span>
+                                                                // The icon tile
+                                                                <div
+                                                                    class="aspect-slot-inner"
+                                                                >
+                                                                    {icon_path.map(|path| view! {
+                                                                        <img
+                                                                            src=path
+                                                                            alt=""
+                                                                            class="w-7 h-7 object-contain"
+                                                                            style="image-rendering: pixelated"
+                                                                        />
+                                                                    })}
+                                                                </div>
+                                                                // Tooltip on hover
+                                                                <div class="aspect-tooltip">
+                                                                    <span
+                                                                        class="font-display text-[0.6rem] tracking-wide whitespace-nowrap"
+                                                                        style=format!("color: {color}")
+                                                                    >
+                                                                        {name}
+                                                                    </span>
+                                                                </div>
+                                                            </div>
                                                         }
                                                     }).collect::<Vec<_>>()}
                                                 </div>

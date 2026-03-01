@@ -1138,6 +1138,75 @@
 }
 
 /* ═══════════════════════════════════════════════════════════════════
+   ASPECT INVENTORY SLOTS
+   ═══════════════════════════════════════════════════════════════════ */
+
+/* Slot wrapper — positions tooltip */
+.aspect-slot {
+  position: relative;
+  display: inline-flex;
+}
+
+/* The icon tile — inventory slot style with rarity border */
+.aspect-slot-inner {
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(12, 14, 23, 0.7);
+  border: 2px solid var(--slot-color, #282c3e);
+  border-radius: 6px;
+  cursor: pointer;
+  transition: transform 0.15s ease,
+              box-shadow 0.2s ease,
+              background 0.2s ease;
+  box-shadow: inset 1px 1px 0 rgba(0,0,0,0.25), inset -1px -1px 0 rgba(255,255,255,0.03);
+}
+
+.aspect-slot:hover .aspect-slot-inner {
+  transform: scale(1.1);
+  background: rgba(12, 14, 23, 0.9);
+  box-shadow:
+    inset 1px 1px 0 rgba(0,0,0,0.25),
+    inset -1px -1px 0 rgba(255,255,255,0.03),
+    0 0 12px color-mix(in srgb, var(--slot-color) 30%, transparent);
+}
+
+/* Tooltip — appears above on hover */
+.aspect-tooltip {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%) translateY(4px);
+  padding: 4px 8px;
+  background: #13161f;
+  border: 1px solid rgba(40, 44, 62, 0.8);
+  border-radius: 4px;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.5);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+  z-index: 50;
+}
+
+/* Tooltip arrow */
+.aspect-tooltip::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 4px solid transparent;
+  border-top-color: #13161f;
+}
+
+.aspect-slot:hover .aspect-tooltip {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+/* ═══════════════════════════════════════════════════════════════════
    REDUCED MOTION
    ═══════════════════════════════════════════════════════════════════ */
 
