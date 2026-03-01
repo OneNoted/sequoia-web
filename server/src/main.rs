@@ -59,6 +59,7 @@ async fn main() {
         include_str!("../migrations/004_wynn_items.sql"),
         include_str!("../migrations/005_aspect_icons.sql"),
         include_str!("../migrations/006_guide_command_audit.sql"),
+        include_str!("../migrations/007_player_poller_state.sql"),
     ] {
         for statement in migration.split(';') {
             let trimmed = statement.trim();

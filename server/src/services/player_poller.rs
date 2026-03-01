@@ -5,7 +5,8 @@ use std::time::Duration;
 
 const WYNNCRAFT_API: &str = "https://api.wynncraft.com/v3";
 const REQUEST_DELAY: Duration = Duration::from_millis(200);
-const MIN_POLL_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const POLL_BATCH_SIZE: usize = 25;
+const MIN_POLL_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const DEFAULT_RETRY_AFTER_SECS: u64 = 5;
 
 /// Guild response — we only need the member usernames from all ranks.
@@ -35,6 +36,13 @@ struct MemberStub {
     uuid: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BatchReservation {
+    start_offset: usize,
+    batch_size: usize,
+    next_offset: usize,
+}
+
 /// Player response — we grab globalData as raw JSON plus top-level fields.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,23 +69,24 @@ pub async fn start_poller(db: PgPool, interval_secs: u64) {
         .expect("Failed to build HTTP client");
 
     let requested_interval = Duration::from_secs(interval_secs);
-    let effective_interval = std::cmp::max(requested_interval, MIN_POLL_INTERVAL);
+    let effective_interval = MIN_POLL_INTERVAL;
 
-    if requested_interval < MIN_POLL_INTERVAL {
+    if requested_interval != MIN_POLL_INTERVAL {
         tracing::warn!(
-            "POLL_INTERVAL_SECS={} is below the enforced minimum ({}s); using {}s",
+            "POLL_INTERVAL_SECS={} is overridden for rotating polling; using fixed {}s",
             interval_secs,
-            MIN_POLL_INTERVAL.as_secs(),
             effective_interval.as_secs()
         );
     }
 
     // Poll no more than once per effective interval, even across restarts.
     loop {
-        match next_poll_delay_from_db(&db, effective_interval).await {
+        let mut fallback_sleep = false;
+
+        match next_poll_delay_from_state(&db, effective_interval).await {
             Ok(Some(wait)) => {
                 tracing::info!(
-                    "Skipping player poll: last successful update is recent (next in {}s)",
+                    "Skipping player poll: last run is recent (next in {}s)",
                     wait.as_secs()
                 );
                 tokio::time::sleep(wait).await;
@@ -86,24 +95,34 @@ pub async fn start_poller(db: PgPool, interval_secs: u64) {
             Ok(None) => {}
             Err(e) => {
                 tracing::warn!("Failed to read last poll time from DB, proceeding anyway: {e}");
+                fallback_sleep = true;
             }
         }
 
         if let Err(e) = poll_once(&client, &db).await {
             tracing::error!("Player poll failed: {e}");
+            if let Err(mark_err) = mark_poll_attempt(&db).await {
+                tracing::warn!("Failed to update poll timestamp after error: {mark_err}");
+                fallback_sleep = true;
+            }
         }
-        tokio::time::sleep(effective_interval).await;
+
+        if fallback_sleep {
+            tokio::time::sleep(effective_interval).await;
+        }
     }
 }
 
-async fn next_poll_delay_from_db(
+async fn next_poll_delay_from_state(
     db: &PgPool,
     interval: Duration,
 ) -> Result<Option<Duration>, sqlx::Error> {
-    let latest_update: Option<chrono::DateTime<chrono::Utc>> =
-        sqlx::query_scalar("SELECT MAX(updated_at) FROM player_data")
-            .fetch_one(db)
-            .await?;
+    let latest_update = sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
+        "SELECT last_polled_at FROM player_poller_state WHERE id = 1",
+    )
+    .fetch_optional(db)
+    .await?
+    .flatten();
 
     Ok(next_poll_delay(latest_update, chrono::Utc::now(), interval))
 }
@@ -127,7 +146,7 @@ fn next_poll_delay(
 async fn poll_once(
     client: &reqwest::Client,
     db: &PgPool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     tracing::info!("Starting player data poll...");
 
     // 1. Fetch guild to get all member usernames
@@ -142,16 +161,32 @@ async fn poll_once(
     collect_members(&guild.members.recruiter, &mut members);
     collect_members(&guild.members.recruit, &mut members);
 
+    members.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+    members.dedup_by(|(a, _), (b, _)| a == b);
+
+    if members.is_empty() {
+        tracing::warn!("Guild response contained no members; skipping player poll batch");
+        mark_poll_attempt(db).await?;
+        return Ok(());
+    }
+
+    let reservation = reserve_member_batch(db, members.len(), POLL_BATCH_SIZE).await?;
+    let batch_members =
+        select_member_batch(&members, reservation.start_offset, reservation.batch_size);
+
     tracing::info!(
-        "Found {} guild members, fetching player data...",
-        members.len()
+        "Found {} guild members, fetching {} on rotation (offset {} -> {})",
+        members.len(),
+        batch_members.len(),
+        reservation.start_offset,
+        reservation.next_offset
     );
 
     // 2. Fetch each player's full data with delay between requests
     let mut success = 0u32;
     let mut failed = 0u32;
 
-    for (username, _uuid) in &members {
+    for (username, _uuid) in &batch_members {
         let player_url = format!("{WYNNCRAFT_API}/player/{username}");
 
         match client.get(&player_url).send().await {
@@ -191,8 +226,128 @@ async fn poll_once(
         tokio::time::sleep(REQUEST_DELAY).await;
     }
 
-    tracing::info!("Poll complete: {success} succeeded, {failed} failed");
+    tracing::info!(
+        "Poll complete: {success} succeeded, {failed} failed ({} members processed)",
+        batch_members.len()
+    );
     Ok(())
+}
+
+async fn mark_poll_attempt(db: &PgPool) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        INSERT INTO player_poller_state (id, last_polled_at, updated_at)
+        VALUES (1, now(), now())
+        ON CONFLICT (id) DO UPDATE SET
+            last_polled_at = EXCLUDED.last_polled_at,
+            updated_at = now()
+        "#,
+    )
+    .execute(db)
+    .await?;
+
+    Ok(())
+}
+
+async fn reserve_member_batch(
+    db: &PgPool,
+    member_count: usize,
+    batch_size: usize,
+) -> Result<BatchReservation, sqlx::Error> {
+    if member_count == 0 || batch_size == 0 {
+        return Ok(BatchReservation {
+            start_offset: 0,
+            batch_size: 0,
+            next_offset: 0,
+        });
+    }
+
+    let mut tx = db.begin().await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO player_poller_state (id)
+        VALUES (1)
+        ON CONFLICT (id) DO NOTHING
+        "#,
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    let current_offset: i64 = sqlx::query_scalar(
+        "SELECT next_member_offset FROM player_poller_state WHERE id = 1 FOR UPDATE",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let reservation = compute_batch_reservation(current_offset, member_count, batch_size);
+
+    sqlx::query(
+        r#"
+        UPDATE player_poller_state
+        SET next_member_offset = $1,
+            last_polled_at = now(),
+            last_member_count = $2,
+            updated_at = now()
+        WHERE id = 1
+        "#,
+    )
+    .bind(reservation.next_offset as i64)
+    .bind(member_count.min(i32::MAX as usize) as i32)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(reservation)
+}
+
+fn compute_batch_reservation(
+    current_offset: i64,
+    member_count: usize,
+    batch_size: usize,
+) -> BatchReservation {
+    if member_count == 0 || batch_size == 0 {
+        return BatchReservation {
+            start_offset: 0,
+            batch_size: 0,
+            next_offset: 0,
+        };
+    }
+
+    let start_offset = normalize_offset(current_offset, member_count);
+    let effective_batch_size = batch_size.min(member_count);
+    let next_offset = (start_offset + effective_batch_size) % member_count;
+
+    BatchReservation {
+        start_offset,
+        batch_size: effective_batch_size,
+        next_offset,
+    }
+}
+
+fn normalize_offset(offset: i64, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+
+    let len_i64 = len as i64;
+    let normalized = ((offset % len_i64) + len_i64) % len_i64;
+    normalized as usize
+}
+
+fn select_member_batch(
+    members: &[(String, String)],
+    start_offset: usize,
+    batch_size: usize,
+) -> Vec<(String, String)> {
+    if members.is_empty() || batch_size == 0 {
+        return Vec::new();
+    }
+
+    let count = batch_size.min(members.len());
+    (0..count)
+        .map(|i| members[(start_offset + i) % members.len()].clone())
+        .collect()
 }
 
 fn retry_after_delay(resp: &reqwest::Response) -> Duration {
@@ -292,6 +447,55 @@ mod tests {
         assert!(out.contains(&("Alice".to_string(), "uuid-a".to_string())));
         assert!(out.contains(&("Bob".to_string(), "uuid-b".to_string())));
         assert!(out.contains(&("Existing".to_string(), "uuid-e".to_string())));
+    }
+
+    #[test]
+    fn compute_batch_reservation_wraps_and_limits_batch_size() {
+        let reservation = compute_batch_reservation(48, 50, 25);
+        assert_eq!(
+            reservation,
+            BatchReservation {
+                start_offset: 48,
+                batch_size: 25,
+                next_offset: 23,
+            }
+        );
+
+        let small_guild = compute_batch_reservation(5, 8, 25);
+        assert_eq!(
+            small_guild,
+            BatchReservation {
+                start_offset: 5,
+                batch_size: 8,
+                next_offset: 5,
+            }
+        );
+    }
+
+    #[test]
+    fn normalize_offset_handles_negative_values() {
+        assert_eq!(normalize_offset(-1, 10), 9);
+        assert_eq!(normalize_offset(-21, 10), 9);
+    }
+
+    #[test]
+    fn select_member_batch_wraps_across_end_of_list() {
+        let members = vec![
+            ("A".to_string(), "uuid-a".to_string()),
+            ("B".to_string(), "uuid-b".to_string()),
+            ("C".to_string(), "uuid-c".to_string()),
+            ("D".to_string(), "uuid-d".to_string()),
+        ];
+
+        let batch = select_member_batch(&members, 3, 3);
+        assert_eq!(
+            batch,
+            vec![
+                ("D".to_string(), "uuid-d".to_string()),
+                ("A".to_string(), "uuid-a".to_string()),
+                ("B".to_string(), "uuid-b".to_string()),
+            ]
+        );
     }
 
     #[test]

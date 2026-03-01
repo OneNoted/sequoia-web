@@ -58,7 +58,7 @@ impl Config {
             poll_interval_secs: env::var("POLL_INTERVAL_SECS")
                 .ok()
                 .and_then(|s| s.parse().ok())
-                .unwrap_or(3600),
+                .unwrap_or(15 * 60),
             discord_client_id: env::var("DISCORD_CLIENT_ID").unwrap_or_default(),
             discord_client_secret: env::var("DISCORD_CLIENT_SECRET").unwrap_or_default(),
             discord_redirect_uri: env::var("DISCORD_REDIRECT_URI")
@@ -144,7 +144,7 @@ mod tests {
             database_url: "postgres://example".to_string(),
             port: 3000,
             client_dist_dir: "../client/dist".to_string(),
-            poll_interval_secs: 3600,
+            poll_interval_secs: 15 * 60,
             discord_client_id: "client-id".to_string(),
             discord_client_secret: "client-secret".to_string(),
             discord_redirect_uri: "https://example.com/callback".to_string(),
