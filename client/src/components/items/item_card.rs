@@ -99,7 +99,7 @@ pub fn ItemCard(item: WynnItemSummary) -> impl IntoView {
         >
             // The card itself — always stays collapsed height
             <div
-                class=format!("item-card bg-surface rounded-lg border border-border-subtle cursor-pointer {cls}")
+                class=format!("item-card bg-deep rounded-lg border border-border-subtle cursor-pointer {cls}")
                 style=format!("border-left: 3px solid {color}")
                 on:click=move |_| expanded.update(|v| *v = !*v)
             >
@@ -172,7 +172,7 @@ pub fn ItemCard(item: WynnItemSummary) -> impl IntoView {
                 ></div>
                 // Details panel
                 <div
-                    class="item-popover absolute left-0 right-0 top-full z-20 mt-1 bg-surface border border-border-subtle rounded-lg shadow-2xl animate-fade-in"
+                    class="item-popover absolute left-0 right-0 top-full z-20 mt-1 bg-deep border border-border-subtle rounded-lg shadow-2xl animate-fade-in"
                     style=format!("border-left: 3px solid {color}")
                 >
                     <ItemDetails data=data.clone() color=color.to_string() />
