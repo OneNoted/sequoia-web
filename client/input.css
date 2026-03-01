@@ -1106,6 +1106,14 @@
   border-radius: 8px;
 }
 
+/* Item popover — detail panel floating below card */
+.item-popover {
+  box-shadow:
+    0 8px 32px rgba(0,0,0,0.5),
+    0 2px 8px rgba(0,0,0,0.3),
+    0 0 0 1px rgba(12,14,23,0.8);
+}
+
 /* Mythic card special pulse */
 .item-mythic .item-card {
   animation: mythic-border-pulse 4s ease-in-out infinite;

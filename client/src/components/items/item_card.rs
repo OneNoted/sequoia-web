@@ -90,74 +90,93 @@ pub fn ItemCard(item: WynnItemSummary) -> impl IntoView {
     let data = item.data.clone();
 
     view! {
+        // Wrapper with relative positioning so the popover anchors here
         <div
-            class=format!("item-card bg-surface rounded-lg border border-border-subtle cursor-pointer overflow-hidden {cls}")
-            style=format!("border-left: 3px solid {color}")
-            on:click=move |_| expanded.update(|v| *v = !*v)
+            class=move || {
+                let base = format!("item-card-wrapper relative {cls}");
+                if expanded.get() { format!("{base} z-30") } else { base }
+            }
         >
-            // Collapsed header
-            <div class="p-3 flex items-center gap-3">
-                // Icon in recessed slot
-                {icon_path.clone().map(|path| {
-                    let is_local = path.starts_with('/');
-                    let img_style = if is_local { "image-rendering: pixelated" } else { "" };
-                    view! {
-                        <div class="item-icon-slot">
-                            <img
-                                src=path
-                                alt=""
-                                class="w-7 h-7 object-contain"
-                                style=img_style
-                                loading="lazy"
-                                on:error=|ev| {
-                                    if let Some(target) = ev.target() {
-                                        use wasm_bindgen::JsCast;
-                                        if let Ok(el) = target.dyn_into::<web_sys::HtmlElement>() {
-                                            let _ = el.style().set_property("display", "none");
+            // The card itself — always stays collapsed height
+            <div
+                class=format!("item-card bg-surface rounded-lg border border-border-subtle cursor-pointer {cls}")
+                style=format!("border-left: 3px solid {color}")
+                on:click=move |_| expanded.update(|v| *v = !*v)
+            >
+                <div class="p-3 flex items-center gap-3">
+                    // Icon in recessed slot
+                    {icon_path.clone().map(|path| {
+                        let is_local = path.starts_with('/');
+                        let img_style = if is_local { "image-rendering: pixelated" } else { "" };
+                        view! {
+                            <div class="item-icon-slot">
+                                <img
+                                    src=path
+                                    alt=""
+                                    class="w-7 h-7 object-contain"
+                                    style=img_style
+                                    loading="lazy"
+                                    on:error=|ev| {
+                                        if let Some(target) = ev.target() {
+                                            use wasm_bindgen::JsCast;
+                                            if let Ok(el) = target.dyn_into::<web_sys::HtmlElement>() {
+                                                let _ = el.style().set_property("display", "none");
+                                            }
                                         }
                                     }
-                                }
-                            />
+                                />
+                            </div>
+                        }
+                    })}
+
+                    // Name + sub info
+                    <div class="min-w-0 flex-1">
+                        <div
+                            class="font-display text-sm tracking-wide truncate"
+                            style=format!("color: {color}")
+                        >
+                            {display_name}
                         </div>
-                    }
-                })}
-
-                // Name + sub info
-                <div class="min-w-0 flex-1">
-                    <div
-                        class="font-display text-sm tracking-wide truncate"
-                        style=format!("color: {color}")
-                    >
-                        {display_name}
+                        <div class="text-[0.65rem] text-text-dim flex items-center gap-2 mt-0.5">
+                            <span class="capitalize">{sub_type_display}</span>
+                            <Show when=move || has_level>
+                                <span class="font-mono text-text-dim">{format!("Lv. {level_display}")}</span>
+                            </Show>
+                        </div>
                     </div>
-                    <div class="text-[0.65rem] text-text-dim flex items-center gap-2 mt-0.5">
-                        <span class="capitalize">{sub_type_display}</span>
-                        <Show when=move || has_level>
-                            <span class="font-mono text-text-dim">{format!("Lv. {level_display}")}</span>
-                        </Show>
-                    </div>
-                </div>
 
-                // Rarity badge + expand indicator
-                <div class="flex items-center gap-2 flex-shrink-0">
-                    <span
-                        class="text-[0.55rem] font-display tracking-widest uppercase px-2 py-0.5 rounded-sm"
-                        style=format!("color: {color}; background: {color}12; border: 1px solid {color}25")
-                    >
-                        {rarity_str.clone()}
-                    </span>
-                    <span
-                        class="text-[0.6rem] text-text-dim transition-transform duration-200"
-                        style=move || if expanded.get() { "transform: rotate(180deg)" } else { "" }
-                    >
-                        "▾"
-                    </span>
+                    // Rarity badge + expand indicator
+                    <div class="flex items-center gap-2 flex-shrink-0">
+                        <span
+                            class="text-[0.55rem] font-display tracking-widest uppercase px-2 py-0.5 rounded-sm"
+                            style=format!("color: {color}; background: {color}12; border: 1px solid {color}25")
+                        >
+                            {rarity_str.clone()}
+                        </span>
+                        <span
+                            class="text-[0.6rem] text-text-dim transition-transform duration-200"
+                            style=move || if expanded.get() { "transform: rotate(180deg)" } else { "" }
+                        >
+                            "▾"
+                        </span>
+                    </div>
                 </div>
             </div>
 
-            // Expanded details
+            // Popover details — floats below card, doesn't affect grid row height
             <Show when=move || expanded.get()>
-                <ItemDetails data=data.clone() color=color.to_string() />
+                // Click-away backdrop
+                <div
+                    class="fixed inset-0 z-10"
+                    on:click=move |_| expanded.set(false)
+                ></div>
+                // Details panel
+                <div
+                    class="item-popover absolute left-0 right-0 top-full z-20 mt-1 bg-surface border border-border-subtle rounded-lg shadow-2xl animate-fade-in"
+                    style=format!("border-left: 3px solid {color}")
+                >
+                    <ItemDetails data=data.clone() color=color.to_string() />
+                </div>
             </Show>
         </div>
     }
