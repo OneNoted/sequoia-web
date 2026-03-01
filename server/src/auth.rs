@@ -10,11 +10,11 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use oauth2::basic::BasicClient;
 use oauth2::{
     AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken, EndpointNotSet, EndpointSet,
     RedirectUrl, Scope, TokenResponse, TokenUrl,
 };
-use oauth2::basic::BasicClient;
 use serde::Deserialize;
 use tokio::sync::Mutex;
 use tower_sessions::Session;
@@ -83,10 +83,12 @@ async fn rate_limit_middleware(
 
     {
         let mut map = limiter.lock().await;
-        let timestamps = map.entry(ip).or_default();
+        for timestamps in map.values_mut() {
+            timestamps.retain(|t| now.duration_since(*t) < window);
+        }
+        map.retain(|_, timestamps| !timestamps.is_empty());
 
-        // Remove expired entries
-        timestamps.retain(|t| now.duration_since(*t) < window);
+        let timestamps = map.entry(ip).or_default();
 
         if timestamps.len() >= RATE_LIMIT_MAX_REQUESTS as usize {
             return StatusCode::TOO_MANY_REQUESTS.into_response();
@@ -101,7 +103,10 @@ async fn rate_limit_middleware(
 // ─── Handlers ────────────────────────────────────────────────────
 
 /// GET /api/auth/discord — redirect to Discord OAuth
-async fn discord_login(State(state): State<AppState>, session: Session) -> impl IntoResponse {
+async fn discord_login(
+    State(state): State<AppState>,
+    session: Session,
+) -> Result<impl IntoResponse, StatusCode> {
     let (auth_url, csrf_token) = state
         .oauth_client
         .authorize_url(CsrfToken::new_random)
@@ -112,9 +117,9 @@ async fn discord_login(State(state): State<AppState>, session: Session) -> impl 
     session
         .insert("csrf_token", csrf_token.secret().clone())
         .await
-        .ok();
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    Redirect::temporary(auth_url.as_str())
+    Ok(Redirect::temporary(auth_url.as_str()))
 }
 
 #[derive(Deserialize)]
@@ -174,12 +179,11 @@ async fn discord_callback(
             .await;
 
         match resp {
-            Ok(r) if r.status().is_success() => {
-                r.json::<GuildMember>()
-                    .await
-                    .map(|m| m.roles)
-                    .unwrap_or_default()
-            }
+            Ok(r) if r.status().is_success() => r
+                .json::<GuildMember>()
+                .await
+                .map(|m| m.roles)
+                .unwrap_or_default(),
             _ => vec![],
         }
     } else {
@@ -215,6 +219,11 @@ async fn discord_callback(
         tracing::error!("Failed to upsert user: {e}");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
+
+    session
+        .cycle_id()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     // Store user ID in session
     session
@@ -273,6 +282,11 @@ async fn dev_login(
         tracing::error!("Failed to upsert dev user: {e}");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
+
+    session
+        .cycle_id()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     session
         .insert(SESSION_USER_KEY, dev_id)
@@ -334,8 +348,7 @@ async fn lookup_user(state: &AppState, discord_id: &str) -> Result<UserInfo, Sta
     })?
     .ok_or(StatusCode::UNAUTHORIZED)?;
 
-    let user_roles: Vec<String> =
-        serde_json::from_value(row.roles.clone()).unwrap_or_default();
+    let user_roles: Vec<String> = serde_json::from_value(row.roles.clone()).unwrap_or_default();
 
     // In dev mode (no guild configured), grant edit to everyone.
     // In production, check if user has any of the configured editor role IDs.

@@ -8,8 +8,7 @@ use serde::Deserialize;
 use tower_sessions::Session;
 
 use sequoia_home_shared::{
-    CreateArticleRequest, UpdateArticleRequest, WikiArticleDetail, WikiArticleSummary,
-    WikiRevision,
+    CreateArticleRequest, UpdateArticleRequest, WikiArticleDetail, WikiArticleSummary, WikiRevision,
 };
 
 use crate::auth::AuthUser;
@@ -21,10 +20,7 @@ const MAX_UPLOAD_SIZE: usize = 5 * 1024 * 1024; // 5 MB
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/articles", get(list_articles).post(create_article))
-        .route(
-            "/articles/{slug}",
-            get(get_article).put(update_article),
-        )
+        .route("/articles/{slug}", get(get_article).put(update_article))
         .route("/articles/{slug}/revisions", get(get_revisions))
         .route("/upload", post(upload_image))
         .route("/uploads/{filename}", get(serve_upload))
@@ -250,7 +246,11 @@ async fn upload_image(
         return Err(StatusCode::FORBIDDEN);
     }
 
-    while let Some(field) = multipart.next_field().await.map_err(|_| StatusCode::BAD_REQUEST)? {
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|_| StatusCode::BAD_REQUEST)?
+    {
         if field.name() != Some("file") {
             continue;
         }
@@ -272,6 +272,9 @@ async fn upload_image(
 
         if data.len() > MAX_UPLOAD_SIZE {
             return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        if !has_expected_image_signature(content_type.as_str(), &data) {
+            return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
         }
 
         let filename = format!("{}.{ext}", uuid::Uuid::new_v4());
@@ -303,7 +306,9 @@ async fn serve_upload(
     }
 
     let path = std::path::Path::new(&state.upload_dir).join(&filename);
-    let data = tokio::fs::read(&path).await.map_err(|_| StatusCode::NOT_FOUND)?;
+    let data = tokio::fs::read(&path)
+        .await
+        .map_err(|_| StatusCode::NOT_FOUND)?;
 
     let content_type = match path.extension().and_then(|e| e.to_str()) {
         Some("jpg" | "jpeg") => "image/jpeg",
@@ -333,13 +338,7 @@ fn generate_slug(title: &str) -> String {
     title
         .to_lowercase()
         .chars()
-        .map(|c| {
-            if c.is_alphanumeric() {
-                c
-            } else {
-                '-'
-            }
-        })
+        .map(|c| if c.is_alphanumeric() { c } else { '-' })
         .collect::<String>()
         .split('-')
         .filter(|s| !s.is_empty())
@@ -350,15 +349,26 @@ fn generate_slug(title: &str) -> String {
         .collect()
 }
 
+fn has_expected_image_signature(content_type: &str, data: &[u8]) -> bool {
+    match content_type {
+        "image/jpeg" => data.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "image/png" => data.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
+        "image/gif" => data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a"),
+        "image/webp" => data.len() >= 12 && data.starts_with(b"RIFF") && &data[8..12] == b"WEBP",
+        _ => false,
+    }
+}
+
 async fn ensure_unique_slug(state: &AppState, base: &str) -> Result<String, StatusCode> {
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM wiki_articles WHERE slug = $1)")
-        .bind(base)
-        .fetch_one(&state.db)
-        .await
-        .map_err(|e| {
-            tracing::error!("Slug check failed: {e}");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM wiki_articles WHERE slug = $1)")
+            .bind(base)
+            .fetch_one(&state.db)
+            .await
+            .map_err(|e| {
+                tracing::error!("Slug check failed: {e}");
+                StatusCode::INTERNAL_SERVER_ERROR
+            })?;
 
     if !exists {
         return Ok(base.to_string());

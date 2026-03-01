@@ -12,3 +12,6 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+
+[patch.crates-io]
+tower-sessions-sqlx-store = { path = "vendor/tower-sessions-sqlx-store" }

@@ -35,7 +35,7 @@ pub struct Config {
 }
 
 const DEFAULT_SESSION_SECRET: &str =
-    "change-me-in-production-this-is-64-bytes-long-secret-key-value!";
+    "change-me-in-production-this-is-a-longer-64-byte-minimum-secret-key-value!";
 
 impl Config {
     pub fn from_env() -> Self {
@@ -64,23 +64,23 @@ impl Config {
                 .ok()
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(3600),
-            discord_client_id: env::var("DISCORD_CLIENT_ID")
-                .unwrap_or_default(),
-            discord_client_secret: env::var("DISCORD_CLIENT_SECRET")
-                .unwrap_or_default(),
+            discord_client_id: env::var("DISCORD_CLIENT_ID").unwrap_or_default(),
+            discord_client_secret: env::var("DISCORD_CLIENT_SECRET").unwrap_or_default(),
             discord_redirect_uri: env::var("DISCORD_REDIRECT_URI")
                 .unwrap_or_else(|_| "http://localhost:3000/api/auth/callback".into()),
-            discord_guild_id: env::var("DISCORD_GUILD_ID")
-                .unwrap_or_default(),
+            discord_guild_id: env::var("DISCORD_GUILD_ID").unwrap_or_default(),
             session_secret: env::var("SESSION_SECRET")
                 .unwrap_or_else(|_| DEFAULT_SESSION_SECRET.into()),
             editor_role_ids,
             frontend_url: env::var("FRONTEND_URL")
                 .unwrap_or_else(|_| "http://localhost:5000".into()),
-            upload_dir: env::var("UPLOAD_DIR")
-                .unwrap_or_else(|_| "./uploads".into()),
+            upload_dir: env::var("UPLOAD_DIR").unwrap_or_else(|_| "./uploads".into()),
             environment,
         };
+
+        if config.session_secret.len() < 64 {
+            panic!("SESSION_SECRET must be at least 64 bytes");
+        }
 
         if environment.is_production() {
             config.validate_production();

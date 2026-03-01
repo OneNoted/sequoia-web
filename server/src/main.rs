@@ -7,7 +7,7 @@ mod state;
 mod wiki;
 
 use axum::extract::DefaultBodyLimit;
-use axum::http::{HeaderValue, Method};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::get;
@@ -16,7 +16,7 @@ use sqlx::postgres::PgPoolOptions;
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_sessions::cookie::time::Duration;
-use tower_sessions::cookie::SameSite;
+use tower_sessions::cookie::{Key, SameSite};
 use tower_sessions::{Expiry, SessionManagerLayer};
 use tower_sessions_sqlx_store::PostgresStore;
 
@@ -65,9 +65,15 @@ async fn main() {
 
     // Session store
     let session_store = PostgresStore::new(db.clone());
-    session_store.migrate().await.expect("Failed to migrate session store");
+    session_store
+        .migrate()
+        .await
+        .expect("Failed to migrate session store");
+    let session_key = Key::try_from(config.session_secret.as_bytes())
+        .expect("SESSION_SECRET must be at least 64 bytes to sign session cookies");
 
     let session_layer = SessionManagerLayer::new(session_store)
+        .with_signed(session_key)
         .with_expiry(Expiry::OnInactivity(Duration::days(7)))
         .with_secure(is_prod)
         .with_same_site(SameSite::Lax)
@@ -144,12 +150,15 @@ async fn main() {
                 let db = health_db.clone();
                 async move { health_check(db).await }
             }),
-        );
+        )
+        .layer(middleware::from_fn_with_state(
+            config.frontend_url.clone(),
+            enforce_same_origin_for_writes,
+        ));
 
     // SPA fallback: serve index.html for all non-API, non-asset routes
     let index_path = format!("{}/index.html", &config.client_dist_dir);
-    let spa_fallback = ServeDir::new(&config.client_dist_dir)
-        .fallback(ServeFile::new(&index_path));
+    let spa_fallback = ServeDir::new(&config.client_dist_dir).fallback(ServeFile::new(&index_path));
 
     let app = Router::new()
         .nest("/api", api_routes)
@@ -161,7 +170,10 @@ async fn main() {
         .with_state(state);
 
     let addr = format!("0.0.0.0:{}", config.port);
-    tracing::info!("Server listening on {addr} (environment: {:?})", config.environment);
+    tracing::info!(
+        "Server listening on {addr} (environment: {:?})",
+        config.environment
+    );
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
     axum::serve(listener, app).await.unwrap();
 }
@@ -191,6 +203,37 @@ async fn security_headers(
     }
 
     response
+}
+
+async fn enforce_same_origin_for_writes(
+    axum::extract::State(frontend_origin): axum::extract::State<String>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let method = request.method();
+    let is_write = matches!(
+        method,
+        &Method::POST | &Method::PUT | &Method::PATCH | &Method::DELETE
+    );
+    if !is_write {
+        return Ok(next.run(request).await);
+    }
+
+    if let Some(fetch_site) = request.headers().get("sec-fetch-site") {
+        let fetch_site = fetch_site.to_str().map_err(|_| StatusCode::FORBIDDEN)?;
+        if fetch_site.eq_ignore_ascii_case("cross-site") {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+
+    if let Some(origin) = request.headers().get(header::ORIGIN) {
+        let origin = origin.to_str().map_err(|_| StatusCode::FORBIDDEN)?;
+        if origin != frontend_origin {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+
+    Ok(next.run(request).await)
 }
 
 async fn health_check(db: sqlx::PgPool) -> axum::response::Result<Json<serde_json::Value>> {
