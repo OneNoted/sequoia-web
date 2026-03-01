@@ -8,11 +8,15 @@ use super::item::BuilderItem;
 use super::powders::{armor_powder_stats, check_powder_specials};
 use super::skill_points::{level_to_available_sp, level_to_base_hp, skill_points_to_percentage};
 use super::spells::{calculate_spell_cost, class_spells};
-use super::stats::{BuildStats, PowderSpecialActive, SpellDamage};
-use super::types::{AttackSpeed, Element, EquipmentEntry, EquipmentSlot};
+use super::stats::{BuildStats, PowderSpecialActive, SetBonusActive, SpellDamage};
+use super::types::{AttackSpeed, BuffToggles, Element, EquipmentEntry, EquipmentSlot};
 
 /// Main build calculation function. Pure, no side effects.
-pub fn calculate_build(def: &BuildDefinition, items: &HashMap<String, BuilderItem>) -> BuildStats {
+pub fn calculate_build(
+    def: &BuildDefinition,
+    items: &HashMap<String, BuilderItem>,
+    buffs: BuffToggles,
+) -> BuildStats {
     let mut stats = BuildStats::default();
 
     // Warn on entries we currently cannot resolve into stat payloads.
@@ -132,10 +136,7 @@ pub fn calculate_build(def: &BuildDefinition, items: &HashMap<String, BuilderIte
     // ── HP ──
     let base_hp = level_to_base_hp(def.level);
     let armor_hp: i32 = equipped.iter().map(|(_, item)| item.base_health).sum();
-    let id_hp = aggregate_id(&equipped, "rawHealth");
-    let hp_pct = aggregate_id(&equipped, "healthBonus");
-    let raw_hp = base_hp + armor_hp + id_hp;
-    stats.hp = ((raw_hp as f64) * (1.0 + hp_pct as f64 / 100.0)).round() as i32;
+    let base_hp_total = base_hp + armor_hp;
 
     // ── Aggregate identifications ──
     let mut id_totals: HashMap<String, i32> = HashMap::new();
@@ -144,6 +145,35 @@ pub fn calculate_build(def: &BuildDefinition, items: &HashMap<String, BuilderIte
             *id_totals.entry(key.clone()).or_default() += range.raw;
         }
     }
+    apply_stat_boost(&mut id_totals, buffs);
+
+    let id_hp = *id_totals.get("rawHealth").unwrap_or(&0);
+    let hp_pct = *id_totals.get("healthBonus").unwrap_or(&0);
+    let raw_hp = base_hp_total + id_hp;
+    stats.hp = ((raw_hp as f64) * (1.0 + hp_pct as f64 / 100.0)).round() as i32;
+
+    // ── Active set tracking ──
+    let mut set_counts: HashMap<String, u8> = HashMap::new();
+    for (_, item) in &equipped {
+        if let Some(set_name) = item
+            .set_name
+            .as_ref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            *set_counts.entry(set_name.to_string()).or_default() += 1;
+        }
+    }
+    let mut active_sets: Vec<SetBonusActive> = set_counts
+        .into_iter()
+        .map(|(set_name, pieces)| SetBonusActive {
+            set_name,
+            pieces,
+            bonuses: Vec::new(),
+        })
+        .collect();
+    active_sets.sort_by(|a, b| a.set_name.cmp(&b.set_name));
+    stats.set_bonuses = active_sets;
 
     // ── Element defenses ──
     let base_defs: Vec<[i32; 5]> = equipped
@@ -183,13 +213,27 @@ pub fn calculate_build(def: &BuildDefinition, items: &HashMap<String, BuilderIte
         *id_totals.get("airDefence").unwrap_or(&0),
     ];
 
-    let (elem_raw, elem_pct) = aggregate_element_defenses(
+    let (mut elem_raw, mut elem_pct) = aggregate_element_defenses(
         &base_defs,
         &powder_def_bonus,
         &powder_def_penalty,
         &id_def_raw,
         &id_def_pct,
     );
+    let resistance_buff = buffs.resistance_bonus_pct();
+    if resistance_buff != 0 {
+        for pct in &mut elem_pct {
+            *pct += resistance_buff;
+        }
+    }
+    let stat_boost = buffs.stat_boost_multiplier();
+    if stat_boost > 1.0 {
+        for raw in &mut elem_raw {
+            if *raw > 0 {
+                *raw = (*raw as f64 * stat_boost).round() as i32;
+            }
+        }
+    }
     stats.element_defense_raw = elem_raw;
     stats.element_defense_pct = elem_pct;
 
@@ -224,10 +268,11 @@ pub fn calculate_build(def: &BuildDefinition, items: &HashMap<String, BuilderIte
     if let Some((_, weapon_item)) = weapon {
         let attack_speed = weapon_item.attack_speed.unwrap_or(AttackSpeed::Normal);
         let weapon_powders = &def.powders[EquipmentSlot::Weapon.index()];
+        let external_damage_pct = buffs.outgoing_damage_bonus_pct();
 
         // Aggregate damage IDs
         let raw_melee = *id_totals.get("rawMainAttackDamage").unwrap_or(&0);
-        let pct_damage = *id_totals.get("mainAttackDamage").unwrap_or(&0);
+        let pct_damage = *id_totals.get("mainAttackDamage").unwrap_or(&0) + external_damage_pct;
         let raw_damage = *id_totals.get("rawDamage").unwrap_or(&0);
         let element_damage_pcts = [
             *id_totals.get("earthDamage").unwrap_or(&0),
@@ -253,7 +298,7 @@ pub fn calculate_build(def: &BuildDefinition, items: &HashMap<String, BuilderIte
         // ── Spell damage ──
         let spells = class_spells(def.class);
         let raw_spell = *id_totals.get("rawSpellDamage").unwrap_or(&0);
-        let pct_spell = *id_totals.get("spellDamage").unwrap_or(&0);
+        let pct_spell = *id_totals.get("spellDamage").unwrap_or(&0) + external_damage_pct;
         let int_pct = skill_points_to_percentage(total_sp[2]); // Water = INT
         let raw_cost_reduction = *id_totals.get("rawSpellCost").unwrap_or(&0);
 
@@ -310,14 +355,6 @@ pub fn calculate_build(def: &BuildDefinition, items: &HashMap<String, BuilderIte
     stats
 }
 
-fn aggregate_id(equipped: &[(EquipmentSlot, &BuilderItem)], key: &str) -> i32 {
-    equipped
-        .iter()
-        .filter_map(|(_, item)| item.identifications.get(key))
-        .map(|range| range.raw)
-        .sum()
-}
-
 fn class_label_for_weapon(weapon_type: &str) -> &'static str {
     match weapon_type.to_ascii_lowercase().as_str() {
         "spear" => "Warrior",
@@ -327,4 +364,40 @@ fn class_label_for_weapon(weapon_type: &str) -> &'static str {
         "relik" => "Shaman",
         _ => "Unknown",
     }
+}
+
+fn apply_stat_boost(id_totals: &mut HashMap<String, i32>, buffs: BuffToggles) {
+    let mult = buffs.stat_boost_multiplier();
+    if mult <= 1.0 {
+        return;
+    }
+
+    for (key, value) in id_totals.iter_mut() {
+        if *value == 0 {
+            continue;
+        }
+
+        if id_is_reversed(key) {
+            if *value < 0 {
+                *value = (*value as f64 * mult).round() as i32;
+            }
+        } else if *value > 0 {
+            *value = (*value as f64 * mult).round() as i32;
+        }
+    }
+}
+
+fn id_is_reversed(key: &str) -> bool {
+    matches!(
+        key,
+        "spellCostPct1"
+            | "spellCostRaw1"
+            | "spellCostPct2"
+            | "spellCostRaw2"
+            | "spellCostPct3"
+            | "spellCostRaw3"
+            | "spellCostPct4"
+            | "spellCostRaw4"
+            | "rawSpellCost"
+    )
 }

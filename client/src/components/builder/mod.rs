@@ -1,10 +1,13 @@
 pub mod ability_tree_panel;
 pub mod aspect_panel;
+pub mod buffs_panel;
 pub mod build_sharing;
+pub mod cost_requirements;
 pub mod damage_display;
 pub mod equipment_panel;
 pub mod item_picker;
 pub mod powder_panel;
+pub mod set_bonuses;
 pub mod skill_panel;
 pub mod slot;
 pub mod stats_display;
@@ -20,7 +23,7 @@ use sequoia_home_shared::builder::crafting::{decode_crafted_hash, reconstruct_cr
 use sequoia_home_shared::builder::item::{BuilderItem, parse_builder_item};
 use sequoia_home_shared::builder::stats::BuildStats;
 use sequoia_home_shared::builder::types::{
-    AspectEntry, EquipmentEntry, EquipmentSlot, Powder, WynnClass,
+    AspectEntry, BuffToggles, EquipmentEntry, EquipmentSlot, Powder, WynnClass,
 };
 use sequoia_home_shared::items::{WynnCraftingIngredient, WynnCraftingRecipe};
 
@@ -28,10 +31,13 @@ use crate::api::builder::{
     fetch_all_items, fetch_crafting_ingredients, fetch_crafting_recipes, fetch_wynnbuilder_ids,
 };
 
+use self::buffs_panel::BuffsPanel;
 use self::build_sharing::BuildSharing;
+use self::cost_requirements::CostRequirementsPanel;
 use self::damage_display::DamageDisplay;
 use self::equipment_panel::EquipmentPanel;
 use self::powder_panel::PowderPanel;
+use self::set_bonuses::SetBonusesPanel;
 use self::skill_panel::SkillPanel;
 use self::stats_display::StatsDisplay;
 use self::{
@@ -49,6 +55,13 @@ pub struct BuildState {
     pub tomes: [RwSignal<Option<String>>; 7],
     pub aspects: [RwSignal<Option<AspectEntry>>; 5],
     pub ability_tree_text: RwSignal<String>,
+    pub radiance: RwSignal<bool>,
+    pub divine_honor: RwSignal<bool>,
+    pub war_scream: RwSignal<bool>,
+    pub emboldening_cry: RwSignal<bool>,
+    pub vengeful_spirit: RwSignal<bool>,
+    pub fortitude: RwSignal<bool>,
+    pub eldritch_call: RwSignal<bool>,
     pub item_db: RwSignal<HashMap<String, BuilderItem>>,
     pub item_list: RwSignal<Vec<BuilderItem>>,
     pub crafting_recipes: RwSignal<HashMap<u16, WynnCraftingRecipe>>,
@@ -69,6 +82,13 @@ pub fn BuilderPage() -> impl IntoView {
         tomes: std::array::from_fn(|_| RwSignal::new(None)),
         aspects: std::array::from_fn(|_| RwSignal::new(None)),
         ability_tree_text: RwSignal::new(String::new()),
+        radiance: RwSignal::new(false),
+        divine_honor: RwSignal::new(false),
+        war_scream: RwSignal::new(false),
+        emboldening_cry: RwSignal::new(false),
+        vengeful_spirit: RwSignal::new(false),
+        fortitude: RwSignal::new(false),
+        eldritch_call: RwSignal::new(false),
         item_db: RwSignal::new(HashMap::new()),
         item_list: RwSignal::new(Vec::new()),
         crafting_recipes: RwSignal::new(HashMap::new()),
@@ -234,8 +254,9 @@ pub fn BuilderPage() -> impl IntoView {
     // Derived build stats (recalculates when any input changes)
     let build_stats: Memo<BuildStats> = Memo::new(move |_| {
         let def = collect_build_definition(&state);
+        let buffs = collect_buff_toggles(&state);
         let db = state.item_db.get();
-        calculate_build(&def, &db)
+        calculate_build(&def, &db, buffs)
     });
 
     view! {
@@ -303,13 +324,16 @@ pub fn BuilderPage() -> impl IntoView {
                             <PowderPanel />
                             <TomePanel />
                             <AspectPanel />
+                            <BuffsPanel />
                             <AbilityTreePanel />
+                            <CostRequirementsPanel />
                         </div>
 
                         // Right column: stats, damage
                         <div class="space-y-6">
                             <StatsDisplay stats=build_stats />
                             <DamageDisplay stats=build_stats />
+                            <SetBonusesPanel stats=build_stats />
                         </div>
                     </div>
                 </Show>
@@ -328,6 +352,18 @@ fn collect_build_definition(state: &BuildState) -> BuildDefinition {
         ability_tree: parse_ability_tree(&state.ability_tree_text.get()),
         tomes: std::array::from_fn(|i| state.tomes[i].get()),
         aspects: std::array::from_fn(|i| state.aspects[i].get()),
+    }
+}
+
+fn collect_buff_toggles(state: &BuildState) -> BuffToggles {
+    BuffToggles {
+        radiance: state.radiance.get(),
+        divine_honor: state.divine_honor.get(),
+        war_scream: state.war_scream.get(),
+        emboldening_cry: state.emboldening_cry.get(),
+        vengeful_spirit: state.vengeful_spirit.get(),
+        fortitude: state.fortitude.get(),
+        eldritch_call: state.eldritch_call.get(),
     }
 }
 

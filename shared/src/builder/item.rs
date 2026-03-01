@@ -40,6 +40,9 @@ pub struct BuilderItem {
 
     /// Major ID names
     pub major_ids: Vec<String>,
+
+    /// Raw restriction tags from the API, e.g. "untradable", "quest item".
+    pub restrictions: Vec<String>,
 }
 
 /// Parse a WynnItemSummary into a BuilderItem for the calculation engine.
@@ -90,6 +93,19 @@ pub fn parse_builder_item(summary: &WynnItemSummary) -> BuilderItem {
         .map(|obj| obj.keys().cloned().collect())
         .unwrap_or_default();
 
+    // Restrictions
+    let restrictions = data
+        .get("restrictions")
+        .and_then(|v| v.as_str())
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .map(|part| part.to_ascii_lowercase())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
     BuilderItem {
         internal_name: summary.internal_name.clone(),
         item_type: summary.item_type.clone(),
@@ -106,6 +122,7 @@ pub fn parse_builder_item(summary: &WynnItemSummary) -> BuilderItem {
         requirements,
         set_name,
         major_ids,
+        restrictions,
     }
 }
 
@@ -202,6 +219,12 @@ fn parse_requirements(reqs: Option<&serde_json::Value>) -> ItemRequirements {
             .get("classRequirement")
             .and_then(|v| v.as_str())
             .and_then(WynnClass::from_api_str);
+        req.quest = r
+            .get("quest")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(ToOwned::to_owned);
 
         let skill_keys = [
             "strength",

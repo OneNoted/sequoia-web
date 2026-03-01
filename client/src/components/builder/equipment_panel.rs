@@ -204,6 +204,13 @@ fn ResetButton() -> impl IntoView {
         for sig in &state.aspects {
             sig.set(None);
         }
+        state.radiance.set(false);
+        state.divine_honor.set(false);
+        state.war_scream.set(false);
+        state.emboldening_cry.set(false);
+        state.vengeful_spirit.set(false);
+        state.fortitude.set(false);
+        state.eldritch_call.set(false);
         state.ability_tree_text.set(String::new());
     };
 

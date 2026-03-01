@@ -161,9 +161,11 @@ pub fn reconstruct_crafted_item(
             level: result.level,
             class: class_req,
             skills: result.skill_reqs,
+            quest: None,
         },
         set_name: None,
         major_ids: Vec::new(),
+        restrictions: Vec::new(),
     })
 }
 

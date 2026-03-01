@@ -320,6 +320,7 @@ pub struct ItemRequirements {
     pub level: i32,
     pub class: Option<WynnClass>,
     pub skills: SkillPoints,
+    pub quest: Option<String>,
 }
 
 /// Encoded build hash format variants.
@@ -382,4 +383,58 @@ impl EquipmentEntry {
 pub struct AspectEntry {
     pub name: String,
     pub tier: u8,
+}
+
+/// Build-time toggleable external buffs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct BuffToggles {
+    pub radiance: bool,
+    pub divine_honor: bool,
+    pub war_scream: bool,
+    pub emboldening_cry: bool,
+    pub vengeful_spirit: bool,
+    pub fortitude: bool,
+    pub eldritch_call: bool,
+}
+
+impl BuffToggles {
+    pub fn stat_boost_multiplier(self) -> f64 {
+        let mut mult = 1.0;
+        if self.radiance {
+            mult += 0.20;
+        }
+        if self.divine_honor {
+            mult += 0.10;
+        }
+        mult
+    }
+
+    pub fn outgoing_damage_bonus_pct(self) -> i32 {
+        let mut bonus = 0;
+        if self.emboldening_cry {
+            bonus += 8;
+        }
+        if self.vengeful_spirit {
+            bonus += 20;
+        }
+        if self.fortitude {
+            bonus += 40;
+        }
+        // Enemy resistance reduction acts as effective outgoing damage increase.
+        if self.eldritch_call {
+            bonus += 15;
+        }
+        bonus
+    }
+
+    pub fn resistance_bonus_pct(self) -> i32 {
+        let mut bonus = 0;
+        if self.war_scream {
+            bonus += 20;
+        }
+        if self.emboldening_cry {
+            bonus += 5;
+        }
+        bonus
+    }
 }
