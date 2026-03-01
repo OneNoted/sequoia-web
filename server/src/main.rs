@@ -36,6 +36,13 @@ async fn main() {
     let config = Config::from_env();
     let is_prod = config.environment.is_production();
 
+    if !config.discord_redirect_uri.contains("/api/auth/callback") {
+        tracing::warn!(
+            "DISCORD_REDIRECT_URI does not point to /api/auth/callback: {}",
+            config.discord_redirect_uri
+        );
+    }
+
     // Connect to Postgres
     let db = PgPoolOptions::new()
         .max_connections(5)

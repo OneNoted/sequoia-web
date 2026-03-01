@@ -2,7 +2,7 @@ use leptos::prelude::*;
 use leptos_router::components::A;
 use leptos_router::hooks::use_location;
 
-use crate::api::auth::logout;
+use crate::api::auth::{login_url, logout};
 use crate::app::CurrentUser;
 
 #[component]
@@ -88,7 +88,7 @@ pub fn Nav() -> impl IntoView {
                                 _ => {
                                     view! {
                                         <a
-                                            href="/api/auth/discord"
+                                            href=login_url()
                                             rel="external"
                                             class="text-xs font-display tracking-wide text-gold/70 hover:text-gold transition-colors uppercase ml-2"
                                         >

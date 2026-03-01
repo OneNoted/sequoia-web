@@ -30,6 +30,24 @@ pub async fn logout() -> Result<(), String> {
 }
 
 /// Returns the URL to initiate Discord OAuth login.
-pub fn login_url() -> &'static str {
-    "/api/auth/discord"
+pub fn login_url() -> String {
+    // In local dev, avoid Trunk's /api proxy for OAuth redirects.
+    // Trunk can follow upstream redirects server-side, which breaks Discord auth.
+    if cfg!(debug_assertions) {
+        if let Some(window) = web_sys::window() {
+            let location = window.location();
+            let host = location
+                .hostname()
+                .ok()
+                .filter(|h| !h.is_empty())
+                .unwrap_or_else(|| "127.0.0.1".to_string());
+            let port = location.port().unwrap_or_default();
+
+            if port == "5000" {
+                return format!("http://{host}:3001/api/auth/discord");
+            }
+        }
+    }
+
+    "/api/auth/discord".to_string()
 }
