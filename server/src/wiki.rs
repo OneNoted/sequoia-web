@@ -472,3 +472,55 @@ impl From<RevisionRow> for WikiRevision {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generate_slug_normalizes_whitespace_punctuation_and_case() {
+        let slug = generate_slug("  Hello, Sequoia!  Wiki  Page  ");
+        assert_eq!(slug, "hello-sequoia-wiki-page");
+    }
+
+    #[test]
+    fn generate_slug_truncates_to_80_characters() {
+        let title = "a".repeat(120);
+        let slug = generate_slug(&title);
+        assert_eq!(slug.len(), 80);
+        assert_eq!(slug, "a".repeat(80));
+    }
+
+    #[test]
+    fn generate_slug_drops_non_alphanumeric_sequences() {
+        let slug = generate_slug("A___B---C+++D");
+        assert_eq!(slug, "a-b-c-d");
+    }
+
+    #[test]
+    fn image_signature_checks_jpeg_png_gif_and_webp() {
+        assert!(has_expected_image_signature(
+            "image/jpeg",
+            &[0xFF, 0xD8, 0xFF, 0x00]
+        ));
+        assert!(has_expected_image_signature(
+            "image/png",
+            &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00]
+        ));
+        assert!(has_expected_image_signature("image/gif", b"GIF89a1234"));
+        assert!(has_expected_image_signature(
+            "image/webp",
+            b"RIFF1234WEBPpayload"
+        ));
+    }
+
+    #[test]
+    fn image_signature_rejects_wrong_or_short_signatures() {
+        assert!(!has_expected_image_signature("image/jpeg", &[0x00, 0x01]));
+        assert!(!has_expected_image_signature("image/webp", b"RIFF"));
+        assert!(!has_expected_image_signature(
+            "application/octet-stream",
+            &[0xFF, 0xD8, 0xFF]
+        ));
+    }
+}

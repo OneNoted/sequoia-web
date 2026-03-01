@@ -388,3 +388,31 @@ struct DiscordUser {
 struct GuildMember {
     roles: Vec<String>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_oauth_client_produces_discord_authorize_url() {
+        let client = build_oauth_client("client-id", "client-secret", "https://example.com/cb");
+        let (url, _) = client
+            .authorize_url(CsrfToken::new_random)
+            .add_scope(Scope::new("identify".to_string()))
+            .url();
+
+        let url = url.as_str();
+        assert!(url.starts_with("https://discord.com/api/oauth2/authorize"));
+        assert!(url.contains("client_id=client-id"));
+        assert!(url.contains("scope=identify"));
+        assert!(url.contains("redirect_uri=https%3A%2F%2Fexample.com%2Fcb"));
+    }
+
+    #[test]
+    fn build_oauth_client_panics_for_invalid_redirect_uri() {
+        let panic = std::panic::catch_unwind(|| {
+            build_oauth_client("client-id", "client-secret", "not-a-valid-uri");
+        });
+        assert!(panic.is_err());
+    }
+}

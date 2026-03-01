@@ -39,17 +39,10 @@ const DEFAULT_SESSION_SECRET: &str =
 
 impl Config {
     pub fn from_env() -> Self {
-        let editor_role_ids = env::var("EDITOR_ROLE_IDS")
-            .unwrap_or_default()
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
+        let editor_role_ids =
+            parse_editor_role_ids(&env::var("EDITOR_ROLE_IDS").unwrap_or_default());
 
-        let environment = match env::var("ENVIRONMENT").unwrap_or_default().as_str() {
-            "production" | "Production" => Environment::Production,
-            _ => Environment::Development,
-        };
+        let environment = parse_environment(&env::var("ENVIRONMENT").unwrap_or_default());
 
         let config = Self {
             database_url: env::var("DATABASE_URL")
@@ -119,5 +112,100 @@ impl Config {
                 errors.join("\n  - ")
             );
         }
+    }
+}
+
+fn parse_editor_role_ids(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn parse_environment(raw: &str) -> Environment {
+    match raw {
+        "production" | "Production" => Environment::Production,
+        _ => Environment::Development,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_production_config() -> Config {
+        Config {
+            database_url: "postgres://example".to_string(),
+            port: 3000,
+            client_dist_dir: "../client/dist".to_string(),
+            poll_interval_secs: 3600,
+            discord_client_id: "client-id".to_string(),
+            discord_client_secret: "client-secret".to_string(),
+            discord_redirect_uri: "https://example.com/callback".to_string(),
+            discord_guild_id: "guild-id".to_string(),
+            session_secret: "a".repeat(64),
+            editor_role_ids: vec!["role-1".to_string()],
+            frontend_url: "https://example.com".to_string(),
+            upload_dir: "./uploads".to_string(),
+            environment: Environment::Production,
+        }
+    }
+
+    #[test]
+    fn parse_editor_role_ids_trims_and_drops_empty_values() {
+        let roles = parse_editor_role_ids(" role-a,role-b ,, role-c, ");
+        assert_eq!(roles, vec!["role-a", "role-b", "role-c"]);
+    }
+
+    #[test]
+    fn parse_editor_role_ids_empty_input_returns_empty_vec() {
+        assert!(parse_editor_role_ids("").is_empty());
+    }
+
+    #[test]
+    fn parse_environment_recognizes_production_case_variants() {
+        assert_eq!(parse_environment("production"), Environment::Production);
+        assert_eq!(parse_environment("Production"), Environment::Production);
+        assert_eq!(parse_environment("prod"), Environment::Development);
+    }
+
+    #[test]
+    fn validate_production_accepts_valid_values() {
+        let cfg = base_production_config();
+        cfg.validate_production();
+    }
+
+    #[test]
+    fn validate_production_rejects_non_https_frontend_url() {
+        let mut cfg = base_production_config();
+        cfg.frontend_url = "http://localhost:5000".to_string();
+
+        let panic = std::panic::catch_unwind(|| cfg.validate_production()).unwrap_err();
+        let panic_msg = match panic.downcast_ref::<String>() {
+            Some(s) => s.clone(),
+            None => panic
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
+        };
+        assert!(panic_msg.contains("FRONTEND_URL must start with https:// in production"));
+    }
+
+    #[test]
+    fn validate_production_rejects_default_session_secret() {
+        let mut cfg = base_production_config();
+        cfg.session_secret = DEFAULT_SESSION_SECRET.to_string();
+
+        let panic = std::panic::catch_unwind(|| cfg.validate_production()).unwrap_err();
+        let panic_msg = match panic.downcast_ref::<String>() {
+            Some(s) => s.clone(),
+            None => panic
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
+        };
+        assert!(panic_msg.contains(
+            "SESSION_SECRET must be set to a unique value of at least 64 bytes in production"
+        ));
     }
 }

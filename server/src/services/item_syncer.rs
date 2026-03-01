@@ -148,10 +148,7 @@ async fn sync_aspects(
 ) -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("Syncing raid aspects...");
 
-    let resp = client
-        .get("https://nori.fish/api/aspects")
-        .send()
-        .await?;
+    let resp = client.get("https://nori.fish/api/aspects").send().await?;
 
     if !resp.status().is_success() {
         return Err(format!("nori.fish aspects API returned {}", resp.status()).into());
@@ -234,4 +231,61 @@ async fn sync_aspects(
 
     tracing::info!("Aspect sync complete: {success} upserted");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn extract_item_type_prefers_explicit_type_field() {
+        let data = json!({
+            "type": "Tome",
+            "weaponType": "bow",
+            "armourType": "helmet",
+            "accessoryType": "ring"
+        });
+        assert_eq!(extract_item_type(&data), "tome");
+    }
+
+    #[test]
+    fn extract_item_type_uses_specific_fallback_fields() {
+        assert_eq!(extract_item_type(&json!({"weaponType": "bow"})), "weapon");
+        assert_eq!(
+            extract_item_type(&json!({"armourType": "helmet"})),
+            "armour"
+        );
+        assert_eq!(
+            extract_item_type(&json!({"accessoryType": "ring"})),
+            "accessory"
+        );
+    }
+
+    #[test]
+    fn extract_item_type_returns_unknown_when_no_type_data_exists() {
+        assert_eq!(extract_item_type(&json!({})), "unknown");
+    }
+
+    #[test]
+    fn extract_sub_type_checks_keys_in_expected_order() {
+        let data = json!({
+            "weaponType": "Bow",
+            "armourType": "Helmet",
+            "accessoryType": "Ring",
+            "subType": "Other"
+        });
+        assert_eq!(extract_sub_type(&data), Some("bow".to_string()));
+    }
+
+    #[test]
+    fn extract_sub_type_falls_back_to_sub_type_key() {
+        let data = json!({"subType": "Special"});
+        assert_eq!(extract_sub_type(&data), Some("special".to_string()));
+    }
+
+    #[test]
+    fn extract_sub_type_returns_none_when_missing() {
+        assert_eq!(extract_sub_type(&json!({})), None);
+    }
 }

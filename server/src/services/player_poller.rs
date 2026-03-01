@@ -85,7 +85,10 @@ async fn poll_once(
     collect_members(&guild.members.recruiter, &mut members);
     collect_members(&guild.members.recruit, &mut members);
 
-    tracing::info!("Found {} guild members, fetching player data...", members.len());
+    tracing::info!(
+        "Found {} guild members, fetching player data...",
+        members.len()
+    );
 
     // 2. Fetch each player's full data with delay between requests
     let mut success = 0u32;
@@ -95,22 +98,20 @@ async fn poll_once(
         let player_url = format!("{WYNNCRAFT_API}/player/{username}");
 
         match client.get(&player_url).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                match resp.json::<PlayerResponse>().await {
-                    Ok(player) => {
-                        if let Err(e) = upsert_player(db, username, &player).await {
-                            tracing::warn!("Failed to upsert {username}: {e}");
-                            failed += 1;
-                        } else {
-                            success += 1;
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!("Failed to parse player {username}: {e}");
+            Ok(resp) if resp.status().is_success() => match resp.json::<PlayerResponse>().await {
+                Ok(player) => {
+                    if let Err(e) = upsert_player(db, username, &player).await {
+                        tracing::warn!("Failed to upsert {username}: {e}");
                         failed += 1;
+                    } else {
+                        success += 1;
                     }
                 }
-            }
+                Err(e) => {
+                    tracing::warn!("Failed to parse player {username}: {e}");
+                    failed += 1;
+                }
+            },
             Ok(resp) => {
                 tracing::warn!("Player {username}: HTTP {}", resp.status());
                 failed += 1;
@@ -180,4 +181,34 @@ async fn upsert_player(
     .await?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collect_members_appends_all_name_uuid_pairs() {
+        let mut rank = HashMap::new();
+        rank.insert(
+            "Alice".to_string(),
+            MemberStub {
+                uuid: "uuid-a".to_string(),
+            },
+        );
+        rank.insert(
+            "Bob".to_string(),
+            MemberStub {
+                uuid: "uuid-b".to_string(),
+            },
+        );
+
+        let mut out = vec![("Existing".to_string(), "uuid-e".to_string())];
+        collect_members(&rank, &mut out);
+
+        assert_eq!(out.len(), 3);
+        assert!(out.contains(&("Alice".to_string(), "uuid-a".to_string())));
+        assert!(out.contains(&("Bob".to_string(), "uuid-b".to_string())));
+        assert!(out.contains(&("Existing".to_string(), "uuid-e".to_string())));
+    }
 }

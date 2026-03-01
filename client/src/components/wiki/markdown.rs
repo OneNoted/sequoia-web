@@ -26,4 +26,18 @@ mod tests {
         assert!(!html.contains("<img"));
         assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
     }
+
+    #[test]
+    fn keeps_markdown_formatting_features() {
+        let html = render_markdown("**bold** ~~strike~~");
+        assert!(html.contains("<strong>bold</strong>"));
+        assert!(html.contains("<del>strike</del>"));
+    }
+
+    #[test]
+    fn escapes_inline_html_tags() {
+        let html = render_markdown("a <span>tag</span> b");
+        assert!(!html.contains("<span>"));
+        assert!(html.contains("&lt;span&gt;tag&lt;/span&gt;"));
+    }
 }

@@ -52,3 +52,41 @@ pub fn format_date_short(iso: &str) -> String {
     };
     format!("{month} {year}")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_number_inserts_commas() {
+        assert_eq!(format_number(0), "0");
+        assert_eq!(format_number(12), "12");
+        assert_eq!(format_number(1_000), "1,000");
+        assert_eq!(format_number(12_345_678), "12,345,678");
+    }
+
+    #[test]
+    fn format_xp_applies_expected_suffixes() {
+        assert_eq!(format_xp(999), "999");
+        assert_eq!(format_xp(1_000), "1.0K");
+        assert_eq!(format_xp(1_500_000), "1.5M");
+        assert_eq!(format_xp(2_500_000_000), "2.5B");
+        assert_eq!(format_xp(3_200_000_000_000), "3.2T");
+    }
+
+    #[test]
+    fn format_xp_uses_absolute_value_for_negative_numbers() {
+        assert_eq!(format_xp(-1_250), "1.2K");
+    }
+
+    #[test]
+    fn format_date_short_returns_month_and_year_for_iso_input() {
+        assert_eq!(format_date_short("2026-03-01T12:34:56Z"), "Mar 2026");
+    }
+
+    #[test]
+    fn format_date_short_handles_invalid_or_short_input() {
+        assert_eq!(format_date_short("short"), "short");
+        assert_eq!(format_date_short("2026-13-01"), "??? 2026");
+    }
+}

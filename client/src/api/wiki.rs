@@ -1,29 +1,27 @@
 use gloo_net::http::Request;
-use serde::Deserialize;
 use sequoia_home_shared::{
-    CreateArticleRequest, UpdateArticleRequest, WikiArticleDetail, WikiArticleSummary,
-    WikiRevision,
+    CreateArticleRequest, UpdateArticleRequest, WikiArticleDetail, WikiArticleSummary, WikiRevision,
 };
+use serde::Deserialize;
 
 /// Fetch article list, optionally filtered by category.
-pub async fn fetch_articles(
-    category: Option<String>,
-) -> Result<Vec<WikiArticleSummary>, String> {
-    let url = match &category {
-        Some(cat) => format!("/api/wiki/articles?category={cat}"),
-        None => "/api/wiki/articles".to_string(),
-    };
+pub async fn fetch_articles(category: Option<String>) -> Result<Vec<WikiArticleSummary>, String> {
+    let url = build_articles_url(category.as_deref());
 
-    let resp = Request::get(&url)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
+    let resp = Request::get(&url).send().await.map_err(|e| e.to_string())?;
 
     if !resp.ok() {
         return Err(format!("Failed to fetch articles: {}", resp.status()));
     }
 
     resp.json().await.map_err(|e| e.to_string())
+}
+
+fn build_articles_url(category: Option<&str>) -> String {
+    match category {
+        Some(cat) => format!("/api/wiki/articles?category={cat}"),
+        None => "/api/wiki/articles".to_string(),
+    }
 }
 
 /// Fetch a single article by slug.
@@ -86,7 +84,8 @@ struct UploadResponse {
 
 /// Upload an image file and return its URL.
 pub async fn upload_image(file: web_sys::File) -> Result<String, String> {
-    let form_data = web_sys::FormData::new().map_err(|_| "Failed to create FormData".to_string())?;
+    let form_data =
+        web_sys::FormData::new().map_err(|_| "Failed to create FormData".to_string())?;
     form_data
         .append_with_blob_and_filename("file", &file, &file.name())
         .map_err(|_| "Failed to append file".to_string())?;
@@ -122,4 +121,22 @@ pub async fn fetch_revisions(slug: &str) -> Result<Vec<WikiRevision>, String> {
     }
 
     resp.json().await.map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_articles_url;
+
+    #[test]
+    fn build_articles_url_without_category_uses_base_route() {
+        assert_eq!(build_articles_url(None), "/api/wiki/articles");
+    }
+
+    #[test]
+    fn build_articles_url_with_category_adds_query_param() {
+        assert_eq!(
+            build_articles_url(Some("guides")),
+            "/api/wiki/articles?category=guides"
+        );
+    }
 }

@@ -8,7 +8,11 @@ const DUNGEON_NAMES: &[(&str, &str, &str)] = &[
     ("TNA", "The Nameless Anomaly", "/images/wynn/raids/tna.png"),
     ("TCC", "The Canyon Colossus", "/images/wynn/raids/tcc.png"),
     ("NOL", "Nexus of Light", "/images/wynn/raids/nol.png"),
-    ("NOTG", "Nest of the Grootslang", "/images/wynn/raids/notg.png"),
+    (
+        "NOTG",
+        "Nest of the Grootslang",
+        "/images/wynn/raids/notg.png",
+    ),
 ];
 
 fn rarity_color(rarity: &str) -> &'static str {
@@ -204,5 +208,35 @@ pub fn AspectList() -> impl IntoView {
                 })}
             </Suspense>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rarity_color_maps_known_values_and_fallback() {
+        assert_eq!(rarity_color("Mythic"), "#aa00aa");
+        assert_eq!(rarity_color("Fabled"), "#ff5555");
+        assert_eq!(rarity_color("Legendary"), "#55ffff");
+        assert_eq!(rarity_color("Unknown"), "#9a9590");
+    }
+
+    #[test]
+    fn icon_to_class_extracts_suffix_after_first_underscore() {
+        assert_eq!(icon_to_class("static_warrior.png"), Some("warrior"));
+        assert_eq!(icon_to_class("aspect_mage.gif"), Some("mage"));
+        assert_eq!(icon_to_class("no-underscore.png"), None);
+    }
+
+    #[test]
+    fn resolve_aspect_icon_builds_local_path_or_none() {
+        assert_eq!(
+            resolve_aspect_icon(&Some("static_archer.png".to_string())),
+            Some("/images/wynn/aspects/archer.png".to_string())
+        );
+        assert_eq!(resolve_aspect_icon(&Some("invalid.png".to_string())), None);
+        assert_eq!(resolve_aspect_icon(&None), None);
     }
 }

@@ -3,9 +3,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use std::collections::HashMap;
 
-use sequoia_home_shared::{
-    CompletionGroup, GlobalData, PlayerStats, PlayersResponse, PvpStats,
-};
+use sequoia_home_shared::{CompletionGroup, GlobalData, PlayerStats, PlayersResponse, PvpStats};
 
 use crate::state::AppState;
 
@@ -88,7 +86,11 @@ pub async fn get_players(
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
 
-    let updated_at = rows.iter().map(|r| r.updated_at).max().map(|t| t.to_rfc3339());
+    let updated_at = rows
+        .iter()
+        .map(|r| r.updated_at)
+        .max()
+        .map(|t| t.to_rfc3339());
 
     let players: HashMap<String, PlayerStats> = rows
         .into_iter()
@@ -121,4 +123,113 @@ pub async fn get_player(
     .ok_or(StatusCode::NOT_FOUND)?;
 
     Ok(Json(row_to_stats(row)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+    use serde_json::json;
+
+    #[test]
+    fn parse_completion_group_reads_total_and_numeric_entries() {
+        let value = json!({
+            "total": 12,
+            "list": {
+                "Decrepit Sewers": 4,
+                "Infested Pit": 8,
+                "Invalid": "x"
+            }
+        });
+
+        let group = parse_completion_group(&value);
+        assert_eq!(group.total, 12);
+        assert_eq!(group.list.get("Decrepit Sewers"), Some(&4));
+        assert_eq!(group.list.get("Infested Pit"), Some(&8));
+        assert!(!group.list.contains_key("Invalid"));
+    }
+
+    #[test]
+    fn parse_completion_group_defaults_when_shape_is_invalid() {
+        let value = json!({
+            "total": "nope",
+            "list": ["not", "an", "object"]
+        });
+
+        let group = parse_completion_group(&value);
+        assert_eq!(group.total, 0);
+        assert!(group.list.is_empty());
+    }
+
+    #[test]
+    fn parse_global_data_uses_defaults_for_missing_fields() {
+        let value = json!({});
+        let gd = parse_global_data(&value);
+
+        assert_eq!(gd.wars, 0);
+        assert_eq!(gd.total_level, 0);
+        assert_eq!(gd.mobs_killed, 0);
+        assert_eq!(gd.chests_found, 0);
+        assert_eq!(gd.quests, 0);
+        assert_eq!(gd.pvp.kills, 0);
+        assert_eq!(gd.pvp.deaths, 0);
+        assert!(gd.dungeons.list.is_empty());
+        assert!(gd.raids.list.is_empty());
+    }
+
+    #[test]
+    fn parse_global_data_parses_nested_sections() {
+        let value = json!({
+            "wars": 3,
+            "totalLevel": 1050,
+            "killedMobs": 44,
+            "chestsFound": 77,
+            "completedQuests": 134,
+            "dungeons": {
+                "total": 7,
+                "list": { "A": 1, "B": 6 }
+            },
+            "raids": {
+                "total": 9,
+                "list": { "TNA": 2, "NOL": 7 }
+            },
+            "pvp": {
+                "kills": 10,
+                "deaths": 2
+            }
+        });
+
+        let gd = parse_global_data(&value);
+        assert_eq!(gd.wars, 3);
+        assert_eq!(gd.total_level, 1050);
+        assert_eq!(gd.mobs_killed, 44);
+        assert_eq!(gd.chests_found, 77);
+        assert_eq!(gd.quests, 134);
+        assert_eq!(gd.dungeons.total, 7);
+        assert_eq!(gd.raids.total, 9);
+        assert_eq!(gd.pvp.kills, 10);
+        assert_eq!(gd.pvp.deaths, 2);
+    }
+
+    #[test]
+    fn row_to_stats_converts_playtime_and_timestamp() {
+        let updated_at = chrono::Utc
+            .with_ymd_and_hms(2026, 1, 2, 3, 4, 5)
+            .single()
+            .expect("valid timestamp");
+        let row = PlayerRow {
+            username: "Example".to_string(),
+            uuid: "uuid-1".to_string(),
+            global_data: json!({}),
+            playtime: Some(12.5),
+            online: true,
+            server: Some("WC1".to_string()),
+            updated_at,
+        };
+
+        let stats = row_to_stats(row);
+        assert_eq!(stats.username, "Example");
+        assert_eq!(stats.playtime, Some(12.5));
+        assert_eq!(stats.updated_at, "2026-01-02T03:04:05+00:00");
+    }
 }
