@@ -8,6 +8,7 @@ use sequoia_home_shared::{PlayersResponse, UserInfo};
 use crate::api::auth::get_current_user;
 use crate::api::types::GuildData;
 use crate::api::wynncraft::{fetch_guild, fetch_guild_raid_completions, fetch_players};
+use crate::components::builder::BuilderPage;
 use crate::components::home::HomePage;
 use crate::components::items::ItemsPage;
 use crate::components::nav::Nav;
@@ -77,6 +78,7 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("/wiki") view=LegacyWikiIndexRedirect />
                     <Route path=path!("/wiki/:slug") view=LegacyWikiArticleRedirect />
                     <Route path=path!("/items") view=ItemsPage />
+                    <Route path=path!("/builder") view=BuilderPage />
                 </Routes>
             </main>
         </Router>

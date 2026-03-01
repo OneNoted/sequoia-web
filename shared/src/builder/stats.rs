@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use super::types::DamageArray;
 
 /// Complete calculated build statistics output.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BuildStats {
     // Health & defense
     pub hp: i32,
@@ -59,7 +59,7 @@ pub struct BuildStats {
 }
 
 /// Per-element damage breakdown for a single hit type.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DamageBreakdown {
     pub damage: DamageArray,
     pub total_min: f64,
@@ -68,7 +68,7 @@ pub struct DamageBreakdown {
 }
 
 /// Calculated spell damage for one of the 4 class spells.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SpellDamage {
     pub name: String,
     pub cost: i32,
@@ -80,7 +80,7 @@ pub struct SpellDamage {
 }
 
 /// An active powder special on the build.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PowderSpecialActive {
     pub name: String,
     pub element: String,
@@ -89,7 +89,7 @@ pub struct PowderSpecialActive {
 }
 
 /// An active set bonus.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SetBonusActive {
     pub set_name: String,
     pub pieces: u8,

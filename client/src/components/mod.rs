@@ -1,3 +1,4 @@
+pub mod builder;
 pub mod chibi_parade;
 pub mod footer;
 pub mod gallery;
