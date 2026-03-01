@@ -16,24 +16,21 @@ pub fn BuildSharing(stats: Memo<BuildStats>) -> impl IntoView {
     // Share: encode current build to hash
     let on_share = move |_| {
         let def = super::collect_build_definition(&state);
-        let name_to_id = state.name_to_id.get();
-        let hash = encode_build(&def, &name_to_id);
+        let wb_name_to_id = state.wb_name_to_id.get();
+        let hash = encode_build(&def, &wb_name_to_id);
 
         // Copy to clipboard via JS interop
         if let Some(window) = web_sys::window() {
-            let url = format!("{}#{}",
-                window.location().href().unwrap_or_default(),
-                hash
-            );
+            let url = format!("{}#{}", window.location().href().unwrap_or_default(), hash);
             // Use js_sys to call navigator.clipboard.writeText
             let nav = js_sys::Reflect::get(&window, &"navigator".into()).ok();
-            let clipboard = nav.as_ref().and_then(|n| {
-                js_sys::Reflect::get(n, &"clipboard".into()).ok()
-            });
+            let clipboard = nav
+                .as_ref()
+                .and_then(|n| js_sys::Reflect::get(n, &"clipboard".into()).ok());
             if let Some(cb) = clipboard {
                 let _ = js_sys::Reflect::apply(
                     &js_sys::Function::from(
-                        js_sys::Reflect::get(&cb, &"writeText".into()).unwrap_or_default()
+                        js_sys::Reflect::get(&cb, &"writeText".into()).unwrap_or_default(),
                     ),
                     &cb,
                     &js_sys::Array::of1(&url.into()),
@@ -60,8 +57,8 @@ pub fn BuildSharing(stats: Memo<BuildStats>) -> impl IntoView {
             return;
         }
 
-        let id_to_name = state.id_to_name.get();
-        if let Some(def) = decode_build(&hash, &id_to_name) {
+        let wb_id_to_name = state.wb_id_to_name.get();
+        if let Some(def) = decode_build(&hash, &wb_id_to_name) {
             state.level.set(def.level);
             state.class.set(def.class);
             for (i, equip) in def.equipment.iter().enumerate() {
@@ -90,8 +87,8 @@ pub fn BuildSharing(stats: Memo<BuildStats>) -> impl IntoView {
                 if let Ok(hash) = window.location().hash() {
                     let hash = hash.trim_start_matches('#');
                     if !hash.is_empty() {
-                        let id_to_name = state.id_to_name.get();
-                        if let Some(def) = decode_build(hash, &id_to_name) {
+                        let wb_id_to_name = state.wb_id_to_name.get();
+                        if let Some(def) = decode_build(hash, &wb_id_to_name) {
                             state.level.set(def.level);
                             state.class.set(def.class);
                             for (i, equip) in def.equipment.iter().enumerate() {

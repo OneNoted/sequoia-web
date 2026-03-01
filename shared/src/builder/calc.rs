@@ -11,10 +11,7 @@ use super::stats::{BuildStats, PowderSpecialActive, SpellDamage};
 use super::types::{AttackSpeed, Element, EquipmentSlot};
 
 /// Main build calculation function. Pure, no side effects.
-pub fn calculate_build(
-    def: &BuildDefinition,
-    items: &HashMap<String, BuilderItem>,
-) -> BuildStats {
+pub fn calculate_build(def: &BuildDefinition, items: &HashMap<String, BuilderItem>) -> BuildStats {
     let mut stats = BuildStats::default();
 
     // Collect equipped items
@@ -47,9 +44,9 @@ pub fn calculate_build(
 
     // ── Warnings ──
     if assigned_total > available_sp {
-        stats
-            .warnings
-            .push(format!("Over-allocated SP: {assigned_total}/{available_sp}"));
+        stats.warnings.push(format!(
+            "Over-allocated SP: {assigned_total}/{available_sp}"
+        ));
     }
 
     // Check item requirements
@@ -90,7 +87,10 @@ pub fn calculate_build(
     }
 
     // ── Element defenses ──
-    let base_defs: Vec<[i32; 5]> = equipped.iter().map(|(_, item)| item.base_defenses).collect();
+    let base_defs: Vec<[i32; 5]> = equipped
+        .iter()
+        .map(|(_, item)| item.base_defenses)
+        .collect();
 
     // Powder defense bonuses/penalties (armor only)
     let mut powder_def_bonus = [0i32; 5];
@@ -244,10 +244,7 @@ pub fn calculate_build(
     }
 
     // ── Identification summary ──
-    let mut id_list: Vec<(String, i32)> = id_totals
-        .into_iter()
-        .filter(|(_, v)| *v != 0)
-        .collect();
+    let mut id_list: Vec<(String, i32)> = id_totals.into_iter().filter(|(_, v)| *v != 0).collect();
     id_list.sort_by(|a, b| a.0.cmp(&b.0));
     stats.identifications = id_list;
 

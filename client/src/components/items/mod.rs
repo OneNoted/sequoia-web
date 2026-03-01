@@ -94,7 +94,8 @@ fn ItemSearchPanel() -> impl IntoView {
     let selected_rarity = RwSignal::new(None::<String>);
     let level_min = RwSignal::new(None::<i32>);
     let level_max = RwSignal::new(None::<i32>);
-    let results = RwSignal::new(None::<Result<Vec<sequoia_home_shared::items::WynnItemSummary>, String>>);
+    let results =
+        RwSignal::new(None::<Result<Vec<sequoia_home_shared::items::WynnItemSummary>, String>>);
     let loading = RwSignal::new(false);
 
     let do_search = move || {

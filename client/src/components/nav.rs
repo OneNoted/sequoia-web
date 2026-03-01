@@ -10,7 +10,10 @@ pub fn Nav() -> impl IntoView {
     let location = use_location();
     let is_subpage = Memo::new(move |_| {
         let path = location.pathname.get();
-        path.starts_with("/guides") || path.starts_with("/wiki") || path.starts_with("/items") || path.starts_with("/builder")
+        path.starts_with("/guides")
+            || path.starts_with("/wiki")
+            || path.starts_with("/items")
+            || path.starts_with("/builder")
     });
 
     let user_ctx = expect_context::<CurrentUser>();

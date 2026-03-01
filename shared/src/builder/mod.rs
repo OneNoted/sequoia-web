@@ -3,7 +3,6 @@ pub mod calc;
 pub mod damage;
 pub mod defense;
 pub mod encode;
-pub mod id_map;
 pub mod item;
 pub mod powders;
 pub mod skill_points;

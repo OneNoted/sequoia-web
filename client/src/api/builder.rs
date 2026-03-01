@@ -1,15 +1,27 @@
+use std::collections::HashMap;
+
 use gloo_net::http::Request;
 use gloo_storage::{LocalStorage, Storage};
-use serde::{Deserialize, Serialize};
 use sequoia_home_shared::items::WynnItemSummary;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 const CACHE_KEY: &str = "sequoia_builder_items";
+const WB_IDS_CACHE_KEY: &str = "sequoia_wb_ids";
 const CACHE_TTL_SECS: i64 = 3600; // 1 hour
+const WB_IDS_TTL_SECS: i64 = 86400; // 24 hours
 
 #[derive(Serialize, Deserialize)]
 struct CachedItems {
     timestamp: i64,
     items: Vec<WynnItemSummary>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CachedWbIds {
+    timestamp: i64,
+    id_to_name: HashMap<u16, String>,
+    name_to_id: HashMap<String, u16>,
 }
 
 /// Fetch all items for the builder, using localStorage cache.
@@ -42,4 +54,60 @@ pub async fn fetch_all_items() -> Result<Vec<WynnItemSummary>, String> {
     let _ = LocalStorage::set(CACHE_KEY, &cached);
 
     Ok(items)
+}
+
+/// Fetch WynnBuilder item ID mappings from their items.json.
+/// Returns (wb_id -> name, name -> wb_id) hashmaps.
+pub async fn fetch_wynnbuilder_ids() -> Result<(HashMap<u16, String>, HashMap<String, u16>), String> {
+    // Check cache
+    if let Ok(cached) = LocalStorage::get::<CachedWbIds>(WB_IDS_CACHE_KEY) {
+        let now = js_sys::Date::now() as i64 / 1000;
+        if now - cached.timestamp < WB_IDS_TTL_SECS {
+            return Ok((cached.id_to_name, cached.name_to_id));
+        }
+    }
+
+    let resp = Request::get("https://wynnbuilder.github.io/data/2.1.6.0/items.json")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if !resp.ok() {
+        return Err(format!("Failed to fetch WynnBuilder items: {}", resp.status()));
+    }
+
+    let json: Value = resp.json().await.map_err(|e| e.to_string())?;
+
+    let mut id_to_name = HashMap::new();
+    let mut name_to_id = HashMap::new();
+
+    if let Some(items) = json.get("items").and_then(|v| v.as_array()) {
+        for item in items {
+            let wb_id = item.get("id").and_then(|v| v.as_u64()).map(|v| v as u16);
+            let name = item.get("name").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let display_name = item.get("displayName").and_then(|v| v.as_str()).map(|s| s.to_string());
+
+            if let (Some(id), Some(name)) = (wb_id, name) {
+                // Use displayName as canonical (more likely to match our item DB)
+                id_to_name.insert(id, display_name.clone().unwrap_or_else(|| name.clone()));
+                name_to_id.insert(name.clone(), id);
+                // Also index by displayName if it differs
+                if let Some(ref dn) = display_name {
+                    if dn != &name {
+                        name_to_id.insert(dn.clone(), id);
+                    }
+                }
+            }
+        }
+    }
+
+    // Cache in localStorage
+    let cached = CachedWbIds {
+        timestamp: js_sys::Date::now() as i64 / 1000,
+        id_to_name: id_to_name.clone(),
+        name_to_id: name_to_id.clone(),
+    };
+    let _ = LocalStorage::set(WB_IDS_CACHE_KEY, &cached);
+
+    Ok((id_to_name, name_to_id))
 }

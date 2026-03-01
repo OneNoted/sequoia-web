@@ -49,11 +49,7 @@ pub fn PowderPanel() -> impl IntoView {
 }
 
 #[component]
-fn PowderSlotRow(
-    label: &'static str,
-    slot_idx: usize,
-    max_slots: Signal<u8>,
-) -> impl IntoView {
+fn PowderSlotRow(label: &'static str, slot_idx: usize, max_slots: Signal<u8>) -> impl IntoView {
     let state = expect_context::<BuildState>();
 
     let add_powder = move |element: Element, tier: u8| {

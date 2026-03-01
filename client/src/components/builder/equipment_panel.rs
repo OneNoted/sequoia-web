@@ -64,10 +64,7 @@ fn rarity_color(rarity: &str) -> &'static str {
 }
 
 #[component]
-fn SlotButton(
-    slot_type: EquipmentSlot,
-    #[prop(into)] on_click: Callback<()>,
-) -> impl IntoView {
+fn SlotButton(slot_type: EquipmentSlot, #[prop(into)] on_click: Callback<()>) -> impl IntoView {
     let state = expect_context::<BuildState>();
     let slot_idx = slot_type.index();
     let label = slot_type.label();

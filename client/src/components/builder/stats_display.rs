@@ -128,10 +128,7 @@ pub fn StatsDisplay(stats: Memo<BuildStats>) -> impl IntoView {
 }
 
 #[component]
-fn StatRow(
-    label: &'static str,
-    value: Signal<String>,
-) -> impl IntoView {
+fn StatRow(label: &'static str, value: Signal<String>) -> impl IntoView {
     view! {
         <div class="stat-row">
             <span class="stat-row-label">{label}</span>

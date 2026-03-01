@@ -41,11 +41,7 @@ pub fn SkillPanel(stats: Memo<BuildStats>) -> impl IntoView {
 }
 
 #[component]
-fn SkillSlider(
-    element: Element,
-    manual_sp: RwSignal<i32>,
-    total: Signal<i32>,
-) -> impl IntoView {
+fn SkillSlider(element: Element, manual_sp: RwSignal<i32>, total: Signal<i32>) -> impl IntoView {
     let slider_class = match element {
         Element::Earth => "skill-slider-earth",
         Element::Thunder => "skill-slider-thunder",

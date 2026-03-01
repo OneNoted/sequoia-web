@@ -172,11 +172,7 @@ pub fn class_spells(class: WynnClass) -> [SpellDefinition; 4] {
 
 /// Calculate spell mana cost after INT reduction.
 /// INT reduces spell cost, but the formula caps the reduction.
-pub fn calculate_spell_cost(
-    base_cost: i32,
-    int_pct: f64,
-    raw_spell_cost_reduction: i32,
-) -> i32 {
+pub fn calculate_spell_cost(base_cost: i32, int_pct: f64, raw_spell_cost_reduction: i32) -> i32 {
     // INT reduction: cost * (1 - int_percentage), min 1
     let reduced = (base_cost as f64 * (1.0 - int_pct)).ceil() as i32;
     let with_raw = reduced + raw_spell_cost_reduction;

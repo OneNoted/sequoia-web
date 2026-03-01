@@ -129,7 +129,9 @@ fn DamageBreakdownView(breakdown: DamageBreakdown) -> impl IntoView {
     let total_max = breakdown.total_max.max(1.0);
 
     let element_labels = ["Neutral", "Earth", "Thunder", "Water", "Fire", "Air"];
-    let element_colors = ["#9a9590", "#55ff55", "#ffff55", "#55ffff", "#ff5555", "#e2e8f0"];
+    let element_colors = [
+        "#9a9590", "#55ff55", "#ffff55", "#55ffff", "#ff5555", "#e2e8f0",
+    ];
     let bar_classes = [
         "damage-bar-neutral",
         "damage-bar-earth",
@@ -161,7 +163,11 @@ fn DamageBreakdownView(breakdown: DamageBreakdown) -> impl IntoView {
             (
                 element_labels[i].to_string(),
                 element_colors[i].to_string(),
-                format!("{} - {}", format_damage(*min as f64), format_damage(*max as f64)),
+                format!(
+                    "{} - {}",
+                    format_damage(*min as f64),
+                    format_damage(*max as f64)
+                ),
             )
         })
         .collect();

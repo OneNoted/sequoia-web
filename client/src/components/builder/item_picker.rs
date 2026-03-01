@@ -19,10 +19,7 @@ fn rarity_color(rarity: &str) -> &'static str {
 }
 
 #[component]
-pub fn ItemPicker(
-    slot_type: EquipmentSlot,
-    #[prop(into)] on_close: Callback<()>,
-) -> impl IntoView {
+pub fn ItemPicker(slot_type: EquipmentSlot, #[prop(into)] on_close: Callback<()>) -> impl IntoView {
     let state = expect_context::<BuildState>();
     let search_text = RwSignal::new(String::new());
     let selected_rarity = RwSignal::new(None::<String>);
@@ -69,9 +66,7 @@ pub fn ItemPicker(
                 }
 
                 // Filter by search text
-                if !query.is_empty()
-                    && !item.internal_name.to_lowercase().contains(&query)
-                {
+                if !query.is_empty() && !item.internal_name.to_lowercase().contains(&query) {
                     return false;
                 }
 
@@ -176,10 +171,7 @@ pub fn ItemPicker(
 }
 
 #[component]
-fn ItemRow(
-    item: BuilderItem,
-    #[prop(into)] on_click: Callback<()>,
-) -> impl IntoView {
+fn ItemRow(item: BuilderItem, #[prop(into)] on_click: Callback<()>) -> impl IntoView {
     let rarity = item.rarity.clone().unwrap_or_default();
     let color = rarity_color(&rarity);
     let name = item.internal_name.clone();

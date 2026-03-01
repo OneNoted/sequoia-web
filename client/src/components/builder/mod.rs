@@ -13,12 +13,11 @@ use leptos::prelude::*;
 
 use sequoia_home_shared::builder::build::BuildDefinition;
 use sequoia_home_shared::builder::calc::calculate_build;
-use sequoia_home_shared::builder::id_map::build_id_map;
-use sequoia_home_shared::builder::item::{parse_builder_item, BuilderItem};
+use sequoia_home_shared::builder::item::{BuilderItem, parse_builder_item};
 use sequoia_home_shared::builder::stats::BuildStats;
 use sequoia_home_shared::builder::types::{Powder, WynnClass};
 
-use crate::api::builder::fetch_all_items;
+use crate::api::builder::{fetch_all_items, fetch_wynnbuilder_ids};
 
 use self::build_sharing::BuildSharing;
 use self::damage_display::DamageDisplay;
@@ -37,8 +36,8 @@ pub struct BuildState {
     pub skill_points: [RwSignal<i32>; 5],
     pub item_db: RwSignal<HashMap<String, BuilderItem>>,
     pub item_list: RwSignal<Vec<BuilderItem>>,
-    pub id_to_name: RwSignal<Vec<String>>,
-    pub name_to_id: RwSignal<HashMap<String, u16>>,
+    pub wb_id_to_name: RwSignal<HashMap<u16, String>>,
+    pub wb_name_to_id: RwSignal<HashMap<String, u16>>,
     pub loading: RwSignal<bool>,
 }
 
@@ -52,18 +51,21 @@ pub fn BuilderPage() -> impl IntoView {
         skill_points: std::array::from_fn(|_| RwSignal::new(0)),
         item_db: RwSignal::new(HashMap::new()),
         item_list: RwSignal::new(Vec::new()),
-        id_to_name: RwSignal::new(Vec::new()),
-        name_to_id: RwSignal::new(HashMap::new()),
+        wb_id_to_name: RwSignal::new(HashMap::new()),
+        wb_name_to_id: RwSignal::new(HashMap::new()),
         loading: RwSignal::new(true),
     };
 
     provide_context(state.clone());
 
-    // Load item database
+    // Load item database and WynnBuilder ID mappings
     {
         let state = state.clone();
         leptos::task::spawn_local(async move {
-            match fetch_all_items().await {
+            let items_result = fetch_all_items().await;
+            let wb_result = fetch_wynnbuilder_ids().await;
+
+            match items_result {
                 Ok(summaries) => {
                     let items: Vec<BuilderItem> =
                         summaries.iter().map(parse_builder_item).collect();
@@ -71,20 +73,25 @@ pub fn BuilderPage() -> impl IntoView {
                     for item in &items {
                         db.insert(item.internal_name.clone(), item.clone());
                     }
-                    let (n2i, i2n) = build_id_map(&items);
                     state.item_db.set(db);
                     state.item_list.set(items);
-                    state.name_to_id.set(n2i);
-                    state.id_to_name.set(i2n);
-                    state.loading.set(false);
                 }
                 Err(e) => {
-                    web_sys::console::error_1(
-                        &format!("Failed to load item database: {e}").into(),
-                    );
-                    state.loading.set(false);
+                    web_sys::console::error_1(&format!("Failed to load item database: {e}").into());
                 }
             }
+
+            match wb_result {
+                Ok((id_to_name, name_to_id)) => {
+                    state.wb_id_to_name.set(id_to_name);
+                    state.wb_name_to_id.set(name_to_id);
+                }
+                Err(e) => {
+                    web_sys::console::error_1(&format!("Failed to load WynnBuilder IDs: {e}").into());
+                }
+            }
+
+            state.loading.set(false);
         });
     }
 

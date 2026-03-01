@@ -81,10 +81,7 @@ pub fn parse_builder_item(summary: &WynnItemSummary) -> BuilderItem {
     let requirements = parse_requirements(data.get("requirements"));
 
     // Set name
-    let set_name = data
-        .get("set")
-        .and_then(|v| v.as_str())
-        .map(String::from);
+    let set_name = data.get("set").and_then(|v| v.as_str()).map(String::from);
 
     // Major IDs
     let major_ids = data
@@ -206,7 +203,13 @@ fn parse_requirements(reqs: Option<&serde_json::Value>) -> ItemRequirements {
             .and_then(|v| v.as_str())
             .and_then(WynnClass::from_api_str);
 
-        let skill_keys = ["strength", "dexterity", "intelligence", "defence", "agility"];
+        let skill_keys = [
+            "strength",
+            "dexterity",
+            "intelligence",
+            "defence",
+            "agility",
+        ];
         for (i, key) in skill_keys.iter().enumerate() {
             req.skills[i] = r.get(*key).and_then(|v| v.as_i64()).unwrap_or(0) as i32;
         }
