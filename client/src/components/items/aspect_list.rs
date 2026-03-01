@@ -15,18 +15,6 @@ const DUNGEON_NAMES: &[(&str, &str, &str)] = &[
     ),
 ];
 
-const KNOWN_NORI_ASPECT_ICONS: &[&str] = &[
-    "aspect_archer.gif",
-    "aspect_mage.gif",
-    "aspect_shaman.gif",
-    "aspect_warrior.gif",
-    "static_archer.png",
-    "static_assassin.png",
-    "static_mage.png",
-    "static_shaman.png",
-    "static_warrior.png",
-];
-
 fn rarity_color(rarity: &str) -> &'static str {
     match rarity {
         "Mythic" => "#aa00aa",
@@ -49,16 +37,20 @@ fn is_simple_icon_filename(icon: &str) -> bool {
     })
 }
 
+fn is_known_class(class: &str) -> bool {
+    matches!(class, "archer" | "assassin" | "mage" | "shaman" | "warrior")
+}
+
 /// Resolve local icon path for an aspect based on its nori.fish icon filename.
 fn resolve_aspect_icon(icon: &Option<String>) -> Option<String> {
     let icon_str = icon.as_deref()?;
     if !is_simple_icon_filename(icon_str) {
         return None;
     }
-    if KNOWN_NORI_ASPECT_ICONS.contains(&icon_str) {
-        return Some(format!("/images/wynn/aspects/{icon_str}"));
-    }
     let class = icon_to_class(icon_str)?;
+    if !is_known_class(class) {
+        return None;
+    }
     Some(format!("/images/wynn/aspects/{class}.png"))
 }
 
@@ -255,22 +247,26 @@ mod tests {
     }
 
     #[test]
-    fn resolve_aspect_icon_prefers_exact_local_file_for_known_nori_icons() {
+    fn resolve_aspect_icon_maps_known_nori_icon_names_to_class_icons() {
         assert_eq!(
             resolve_aspect_icon(&Some("aspect_mage.gif".to_string())),
-            Some("/images/wynn/aspects/aspect_mage.gif".to_string())
+            Some("/images/wynn/aspects/mage.png".to_string())
         );
         assert_eq!(
             resolve_aspect_icon(&Some("static_archer.png".to_string())),
-            Some("/images/wynn/aspects/static_archer.png".to_string())
+            Some("/images/wynn/aspects/archer.png".to_string())
         );
     }
 
     #[test]
-    fn resolve_aspect_icon_falls_back_to_legacy_class_icon_for_unknown_simple_name() {
+    fn resolve_aspect_icon_rejects_unknown_class_suffix() {
         assert_eq!(
             resolve_aspect_icon(&Some("legacy_archer.png".to_string())),
             Some("/images/wynn/aspects/archer.png".to_string())
+        );
+        assert_eq!(
+            resolve_aspect_icon(&Some("legacy_foobar.png".to_string())),
+            None
         );
     }
 
