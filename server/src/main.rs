@@ -147,6 +147,7 @@ async fn main() {
         .nest("/guides", wiki::router())
         .nest("/internal", internal::router())
         .route("/items", get(items::search_items))
+        .route("/items/all", get(items::get_all_items))
         .route("/items/{name}", get(items::get_item))
         .route("/aspects", get(items::search_aspects))
         .route(

@@ -97,6 +97,26 @@ struct AspectRow {
     icon: Option<String>,
 }
 
+pub async fn get_all_items(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<WynnItemSummary>>, StatusCode> {
+    let rows: Vec<ItemRow> = sqlx::query_as(
+        r#"
+        SELECT internal_name, item_type, sub_type, rarity, level, data
+        FROM wynn_items
+        ORDER BY level DESC, internal_name
+        "#,
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| {
+        tracing::error!("Failed to fetch all items: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    Ok(Json(rows.into_iter().map(Into::into).collect()))
+}
+
 pub async fn search_aspects(
     State(state): State<AppState>,
     Query(params): Query<AspectSearchParams>,
