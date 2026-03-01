@@ -70,6 +70,12 @@ if [[ -z "${SESSION_SECRET:-}" || ${#SESSION_SECRET} -lt 64 ]]; then
   export SESSION_SECRET="$DEV_SESSION_SECRET"
 fi
 
+if [[ -z "${INTERNAL_BOT_TOKEN:-}" ]]; then
+  echo "INTERNAL_BOT_TOKEN is required."
+  echo "Set it in .env (loaded automatically) or export it before running dev.sh."
+  exit 1
+fi
+
 echo "Starting Postgres..."
 docker compose -f docker-compose.dev.yml up -d --wait
 
@@ -85,7 +91,7 @@ DISCORD_GUILD_ID="${DISCORD_GUILD_ID:-}" \
 EDITOR_ROLE_IDS="${EDITOR_ROLE_IDS:-}" \
 SESSION_SECRET="${SESSION_SECRET}" \
 FRONTEND_URL="${FRONTEND_URL:-http://localhost:${CLIENT_PORT}}" \
-INTERNAL_BOT_TOKEN="${INTERNAL_BOT_TOKEN:-dev-internal-bot-token}" \
+INTERNAL_BOT_TOKEN="${INTERNAL_BOT_TOKEN}" \
 UPLOAD_DIR="${UPLOAD_DIR:-./uploads}" \
 cargo watch -C server -x run &
 SERVER_WATCH_PID=$!
