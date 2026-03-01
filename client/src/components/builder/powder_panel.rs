@@ -26,11 +26,17 @@ pub fn PowderPanel() -> impl IntoView {
             <div class="space-y-2">
                 {powder_slots.into_iter().map(|(slot, label)| {
                     let slot_idx = slot.index();
-                    let has_item = move || state.equipment[slot_idx].get().is_some();
+                    let has_item = move || !state.equipment[slot_idx].get().is_empty();
                     let max_powders = move || {
-                        state.equipment[slot_idx].get()
-                            .and_then(|name| state.item_db.get().get(&name).map(|i| i.powder_slots))
-                            .unwrap_or(0)
+                        match state.equipment[slot_idx].get() {
+                            sequoia_home_shared::builder::types::EquipmentEntry::Normal { name } => state
+                                .item_db
+                                .get()
+                                .get(&name)
+                                .map(|i| i.powder_slots)
+                                .unwrap_or(0),
+                            _ => 0,
+                        }
                     };
 
                     view! {

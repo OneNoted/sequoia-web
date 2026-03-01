@@ -8,18 +8,33 @@ use super::powders::{armor_powder_stats, check_powder_specials};
 use super::skill_points::{level_to_available_sp, level_to_base_hp, skill_points_to_percentage};
 use super::spells::{calculate_spell_cost, class_spells};
 use super::stats::{BuildStats, PowderSpecialActive, SpellDamage};
-use super::types::{AttackSpeed, Element, EquipmentSlot};
+use super::types::{AttackSpeed, Element, EquipmentEntry, EquipmentSlot};
 
 /// Main build calculation function. Pure, no side effects.
 pub fn calculate_build(def: &BuildDefinition, items: &HashMap<String, BuilderItem>) -> BuildStats {
     let mut stats = BuildStats::default();
+
+    // Warn on entries we currently cannot resolve into stat payloads.
+    for &slot in &EquipmentSlot::ALL {
+        match &def.equipment[slot.index()] {
+            EquipmentEntry::Crafted { .. } => stats.warnings.push(format!(
+                "{}: crafted item stats are not applied yet",
+                slot.label()
+            )),
+            EquipmentEntry::Custom { .. } => stats.warnings.push(format!(
+                "{}: custom item stats are not applied yet",
+                slot.label()
+            )),
+            EquipmentEntry::Empty | EquipmentEntry::Normal { .. } => {}
+        }
+    }
 
     // Collect equipped items
     let equipped: Vec<(EquipmentSlot, &BuilderItem)> = EquipmentSlot::ALL
         .iter()
         .filter_map(|&slot| {
             def.equipment[slot.index()]
-                .as_ref()
+                .normal_name()
                 .and_then(|name| items.get(name))
                 .map(|item| (slot, item))
         })
@@ -66,6 +81,27 @@ pub fn calculate_build(def: &BuildDefinition, items: &HashMap<String, BuilderIte
                     item.requirements.skills[i],
                     Element::ALL[i].short_name()
                 ));
+            }
+        }
+        if let Some(required_class) = item.requirements.class {
+            if required_class != def.class {
+                stats.warnings.push(format!(
+                    "{}: requires class {}",
+                    slot.label(),
+                    required_class.label()
+                ));
+            }
+        }
+        if *slot == EquipmentSlot::Weapon {
+            if let Some(sub_type) = item.sub_type.as_deref() {
+                if !sub_type.eq_ignore_ascii_case(def.class.weapon_type()) {
+                    stats.warnings.push(format!(
+                        "Weapon: {} is for {}, but build class is {}",
+                        sub_type,
+                        class_label_for_weapon(sub_type),
+                        def.class.label()
+                    ));
+                }
             }
         }
     }
@@ -257,4 +293,15 @@ fn aggregate_id(equipped: &[(EquipmentSlot, &BuilderItem)], key: &str) -> i32 {
         .filter_map(|(_, item)| item.identifications.get(key))
         .map(|range| range.raw)
         .sum()
+}
+
+fn class_label_for_weapon(weapon_type: &str) -> &'static str {
+    match weapon_type.to_ascii_lowercase().as_str() {
+        "spear" => "Warrior",
+        "dagger" => "Assassin",
+        "wand" => "Mage",
+        "bow" => "Archer",
+        "relik" => "Shaman",
+        _ => "Unknown",
+    }
 }

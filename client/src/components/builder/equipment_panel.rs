@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 
-use sequoia_home_shared::builder::types::EquipmentSlot;
+use sequoia_home_shared::builder::types::{EquipmentEntry, EquipmentSlot};
 
 use super::BuildState;
 
@@ -70,15 +70,16 @@ fn SlotButton(slot_type: EquipmentSlot, #[prop(into)] on_click: Callback<()>) ->
     let label = slot_type.label();
 
     let item_data = move || {
-        let name = state.equipment[slot_idx].get()?;
-        let db = state.item_db.get();
-        db.get(&name).cloned()
+        let EquipmentEntry::Normal { name } = state.equipment[slot_idx].get() else {
+            return None;
+        };
+        state.item_db.get().get(&name).cloned()
     };
 
     view! {
         <div
             class=move || {
-                if item_data().is_some() {
+                if !state.equipment[slot_idx].get().is_empty() {
                     "equipment-slot"
                 } else {
                     "equipment-slot equipment-slot-empty"
@@ -95,8 +96,10 @@ fn SlotButton(slot_type: EquipmentSlot, #[prop(into)] on_click: Callback<()>) ->
             }
             on:click=move |_| on_click.run(())
         >
-            {move || match item_data() {
-                Some(item) => {
+            {move || {
+                let entry = state.equipment[slot_idx].get();
+                match (entry, item_data()) {
+                (EquipmentEntry::Normal { .. }, Some(item)) => {
                     let rarity = item.rarity.clone().unwrap_or_default();
                     let color = rarity_color(&rarity);
                     let name = item.internal_name.clone();
@@ -129,7 +132,29 @@ fn SlotButton(slot_type: EquipmentSlot, #[prop(into)] on_click: Callback<()>) ->
                         </span>
                     }.into_any()
                 }
-                None => {
+                (EquipmentEntry::Crafted { hash }, _) | (EquipmentEntry::Custom { hash }, _) => {
+                    let kind = if matches!(state.equipment[slot_idx].get(), EquipmentEntry::Crafted { .. }) {
+                        "Crafted"
+                    } else {
+                        "Custom"
+                    };
+                    let preview = hash.chars().take(22).collect::<String>();
+                    view! {
+                        <div class="equipment-icon" style="border-color: #f5c542">
+                            <span class="text-[0.55rem] font-display text-gold uppercase tracking-wider">
+                                {if kind == "Crafted" { "CR" } else { "CI" }}
+                            </span>
+                        </div>
+                        <div class="min-w-0 flex-1">
+                            <div class="font-display text-xs tracking-wide truncate text-gold">{kind}</div>
+                            <div class="text-[0.6rem] text-text-dim mt-0.5 font-mono truncate">{preview}</div>
+                        </div>
+                        <span class="text-[0.45rem] font-display tracking-widest uppercase px-1.5 py-0.5 rounded-sm flex-shrink-0 border border-gold/25 text-gold bg-gold/10">
+                            "HASH"
+                        </span>
+                    }.into_any()
+                }
+                _ => {
                     view! {
                         <div class="flex flex-col items-center gap-1 py-2 w-full">
                             <span class="text-text-dim/40 text-lg">"+"</span>
@@ -139,7 +164,7 @@ fn SlotButton(slot_type: EquipmentSlot, #[prop(into)] on_click: Callback<()>) ->
                         </div>
                     }.into_any()
                 }
-            }}
+            }}}
         </div>
     }
 }
@@ -150,7 +175,7 @@ fn ResetButton() -> impl IntoView {
 
     let on_reset = move |_| {
         for sig in &state.equipment {
-            sig.set(None);
+            sig.set(EquipmentEntry::Empty);
         }
         for sig in &state.powders {
             sig.set(Vec::new());
@@ -158,6 +183,13 @@ fn ResetButton() -> impl IntoView {
         for sig in &state.skill_points {
             sig.set(0);
         }
+        for sig in &state.tomes {
+            sig.set(None);
+        }
+        for sig in &state.aspects {
+            sig.set(None);
+        }
+        state.ability_tree_text.set(String::new());
     };
 
     view! {

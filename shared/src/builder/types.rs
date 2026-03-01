@@ -321,3 +321,46 @@ pub struct ItemRequirements {
     pub class: Option<WynnClass>,
     pub skills: SkillPoints,
 }
+
+/// Encoded build hash format variants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BuildHashFormat {
+    Legacy,
+    V23Compat,
+    V24Binary,
+}
+
+/// One equipment slot entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EquipmentEntry {
+    Empty,
+    Normal { name: String },
+    Crafted { hash: String },
+    Custom { hash: String },
+}
+
+impl Default for EquipmentEntry {
+    fn default() -> Self {
+        Self::Empty
+    }
+}
+
+impl EquipmentEntry {
+    pub fn normal_name(&self) -> Option<&str> {
+        match self {
+            EquipmentEntry::Normal { name } => Some(name.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        matches!(self, EquipmentEntry::Empty)
+    }
+}
+
+/// Aspect assignment for one slot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AspectEntry {
+    pub name: String,
+    pub tier: u8,
+}

@@ -1,3 +1,5 @@
+pub mod ability_tree_panel;
+pub mod aspect_panel;
 pub mod build_sharing;
 pub mod damage_display;
 pub mod equipment_panel;
@@ -6,6 +8,7 @@ pub mod powder_panel;
 pub mod skill_panel;
 pub mod slot;
 pub mod stats_display;
+pub mod tome_panel;
 
 use std::collections::HashMap;
 
@@ -15,7 +18,7 @@ use sequoia_home_shared::builder::build::BuildDefinition;
 use sequoia_home_shared::builder::calc::calculate_build;
 use sequoia_home_shared::builder::item::{BuilderItem, parse_builder_item};
 use sequoia_home_shared::builder::stats::BuildStats;
-use sequoia_home_shared::builder::types::{Powder, WynnClass};
+use sequoia_home_shared::builder::types::{AspectEntry, EquipmentEntry, Powder, WynnClass};
 
 use crate::api::builder::{fetch_all_items, fetch_wynnbuilder_ids};
 
@@ -25,15 +28,21 @@ use self::equipment_panel::EquipmentPanel;
 use self::powder_panel::PowderPanel;
 use self::skill_panel::SkillPanel;
 use self::stats_display::StatsDisplay;
+use self::{
+    ability_tree_panel::AbilityTreePanel, aspect_panel::AspectPanel, tome_panel::TomePanel,
+};
 
 /// Reactive build state provided via context.
 #[derive(Clone, Copy)]
 pub struct BuildState {
     pub level: RwSignal<u8>,
     pub class: RwSignal<WynnClass>,
-    pub equipment: [RwSignal<Option<String>>; 9],
+    pub equipment: [RwSignal<EquipmentEntry>; 9],
     pub powders: [RwSignal<Vec<Powder>>; 9],
     pub skill_points: [RwSignal<i32>; 5],
+    pub tomes: [RwSignal<Option<String>>; 7],
+    pub aspects: [RwSignal<Option<AspectEntry>>; 5],
+    pub ability_tree_text: RwSignal<String>,
     pub item_db: RwSignal<HashMap<String, BuilderItem>>,
     pub item_list: RwSignal<Vec<BuilderItem>>,
     pub wb_id_to_name: RwSignal<HashMap<u16, String>>,
@@ -46,9 +55,12 @@ pub fn BuilderPage() -> impl IntoView {
     let state = BuildState {
         level: RwSignal::new(106),
         class: RwSignal::new(WynnClass::Archer),
-        equipment: std::array::from_fn(|_| RwSignal::new(None)),
+        equipment: std::array::from_fn(|_| RwSignal::new(EquipmentEntry::Empty)),
         powders: std::array::from_fn(|_| RwSignal::new(Vec::new())),
         skill_points: std::array::from_fn(|_| RwSignal::new(0)),
+        tomes: std::array::from_fn(|_| RwSignal::new(None)),
+        aspects: std::array::from_fn(|_| RwSignal::new(None)),
+        ability_tree_text: RwSignal::new(String::new()),
         item_db: RwSignal::new(HashMap::new()),
         item_list: RwSignal::new(Vec::new()),
         wb_id_to_name: RwSignal::new(HashMap::new()),
@@ -167,6 +179,9 @@ pub fn BuilderPage() -> impl IntoView {
                             <EquipmentPanel />
                             <SkillPanel stats=build_stats />
                             <PowderPanel />
+                            <TomePanel />
+                            <AspectPanel />
+                            <AbilityTreePanel />
                         </div>
 
                         // Right column: stats, damage
@@ -188,9 +203,16 @@ fn collect_build_definition(state: &BuildState) -> BuildDefinition {
         equipment: std::array::from_fn(|i| state.equipment[i].get()),
         powders: std::array::from_fn(|i| state.powders[i].get()),
         skill_points: std::array::from_fn(|i| state.skill_points[i].get()),
-        ability_tree: Vec::new(),
-        tomes: Default::default(),
+        ability_tree: parse_ability_tree(&state.ability_tree_text.get()),
+        tomes: std::array::from_fn(|i| state.tomes[i].get()),
+        aspects: std::array::from_fn(|i| state.aspects[i].get()),
     }
+}
+
+fn parse_ability_tree(text: &str) -> Vec<u16> {
+    text.split(',')
+        .filter_map(|p| p.trim().parse::<u16>().ok())
+        .collect()
 }
 
 #[component]

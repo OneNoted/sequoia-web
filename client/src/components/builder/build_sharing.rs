@@ -21,7 +21,11 @@ pub fn BuildSharing(stats: Memo<BuildStats>) -> impl IntoView {
 
         // Copy to clipboard via JS interop
         if let Some(window) = web_sys::window() {
-            let url = format!("{}#{}", window.location().href().unwrap_or_default(), hash);
+            let location = window.location();
+            let origin = location.origin().unwrap_or_default();
+            let path = location.pathname().unwrap_or_default();
+            let search = location.search().unwrap_or_default();
+            let url = format!("{origin}{path}{search}#{hash}");
             // Use js_sys to call navigator.clipboard.writeText
             let nav = js_sys::Reflect::get(&window, &"navigator".into()).ok();
             let clipboard = nav
@@ -59,17 +63,7 @@ pub fn BuildSharing(stats: Memo<BuildStats>) -> impl IntoView {
 
         let wb_id_to_name = state.wb_id_to_name.get();
         if let Some(def) = decode_build(&hash, &wb_id_to_name) {
-            state.level.set(def.level);
-            state.class.set(def.class);
-            for (i, equip) in def.equipment.iter().enumerate() {
-                state.equipment[i].set(equip.clone());
-            }
-            for (i, powders) in def.powders.iter().enumerate() {
-                state.powders[i].set(powders.clone());
-            }
-            for (i, &sp) in def.skill_points.iter().enumerate() {
-                state.skill_points[i].set(sp);
-            }
+            apply_definition(&state, &def);
             show_import.set(false);
             import_text.set(String::new());
         }
@@ -89,17 +83,7 @@ pub fn BuildSharing(stats: Memo<BuildStats>) -> impl IntoView {
                     if !hash.is_empty() {
                         let wb_id_to_name = state.wb_id_to_name.get();
                         if let Some(def) = decode_build(hash, &wb_id_to_name) {
-                            state.level.set(def.level);
-                            state.class.set(def.class);
-                            for (i, equip) in def.equipment.iter().enumerate() {
-                                state.equipment[i].set(equip.clone());
-                            }
-                            for (i, powders) in def.powders.iter().enumerate() {
-                                state.powders[i].set(powders.clone());
-                            }
-                            for (i, &sp) in def.skill_points.iter().enumerate() {
-                                state.skill_points[i].set(sp);
-                            }
+                            apply_definition(&state, &def);
                         }
                     }
                 }
@@ -167,4 +151,34 @@ fn extract_hash(input: &str) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+fn apply_definition(
+    state: &BuildState,
+    def: &sequoia_home_shared::builder::build::BuildDefinition,
+) {
+    state.level.set(def.level);
+    state.class.set(def.class);
+    for (i, equip) in def.equipment.iter().enumerate() {
+        state.equipment[i].set(equip.clone());
+    }
+    for (i, powders) in def.powders.iter().enumerate() {
+        state.powders[i].set(powders.clone());
+    }
+    for (i, &sp) in def.skill_points.iter().enumerate() {
+        state.skill_points[i].set(sp);
+    }
+    for (i, tome) in def.tomes.iter().enumerate() {
+        state.tomes[i].set(tome.clone());
+    }
+    for (i, aspect) in def.aspects.iter().enumerate() {
+        state.aspects[i].set(aspect.clone());
+    }
+    let atree = def
+        .ability_tree
+        .iter()
+        .map(u16::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    state.ability_tree_text.set(atree);
 }

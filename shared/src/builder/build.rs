@@ -1,14 +1,14 @@
 use serde::{Deserialize, Serialize};
 
-use super::types::{Powder, SkillPoints, WynnClass};
+use super::types::{AspectEntry, EquipmentEntry, Powder, SkillPoints, WynnClass};
 
 /// A complete build definition — the user's choices that drive calculation.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BuildDefinition {
     pub level: u8,
     pub class: WynnClass,
-    /// 9 equipment slots indexed by EquipmentSlot::index(), stores internal_name
-    pub equipment: [Option<String>; 9],
+    /// 9 equipment slots indexed by EquipmentSlot::index()
+    pub equipment: [EquipmentEntry; 9],
     /// Per-slot powder assignments
     pub powders: [Vec<Powder>; 9],
     /// Manually assigned skill points
@@ -17,6 +17,8 @@ pub struct BuildDefinition {
     pub ability_tree: Vec<u16>,
     /// Tome slots (7 slots)
     pub tomes: [Option<String>; 7],
+    /// Aspect slots (5 slots)
+    pub aspects: [Option<AspectEntry>; 5],
 }
 
 impl Default for BuildDefinition {
@@ -29,6 +31,7 @@ impl Default for BuildDefinition {
             skill_points: [0; 5],
             ability_tree: Vec::new(),
             tomes: Default::default(),
+            aspects: Default::default(),
         }
     }
 }

@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 
 use sequoia_home_shared::builder::item::BuilderItem;
-use sequoia_home_shared::builder::types::EquipmentSlot;
+use sequoia_home_shared::builder::types::{EquipmentEntry, EquipmentSlot};
 
 use super::BuildState;
 
@@ -23,6 +23,7 @@ pub fn ItemPicker(slot_type: EquipmentSlot, #[prop(into)] on_close: Callback<()>
     let state = expect_context::<BuildState>();
     let search_text = RwSignal::new(String::new());
     let selected_rarity = RwSignal::new(None::<String>);
+    let hash_input = RwSignal::new(String::new());
 
     let valid_sub_types = slot_type.valid_sub_types();
     let item_type = slot_type.item_type();
@@ -47,6 +48,12 @@ pub fn ItemPicker(slot_type: EquipmentSlot, #[prop(into)] on_close: Callback<()>
                 // Filter by sub type
                 if let Some(ref sub) = item.sub_type {
                     if !valid_sub_types.iter().any(|s| s.eq_ignore_ascii_case(sub)) {
+                        return false;
+                    }
+                    // Weapon slot is class-locked
+                    if slot_type == EquipmentSlot::Weapon
+                        && !sub.eq_ignore_ascii_case(state.class.get().weapon_type())
+                    {
                         return false;
                     }
                 } else {
@@ -77,13 +84,31 @@ pub fn ItemPicker(slot_type: EquipmentSlot, #[prop(into)] on_close: Callback<()>
     };
 
     let on_select = move |name: String| {
-        state.equipment[slot_idx].set(Some(name));
+        state.equipment[slot_idx].set(EquipmentEntry::Normal { name });
         on_close.run(());
     };
 
     let on_clear = move |_| {
-        state.equipment[slot_idx].set(None);
+        state.equipment[slot_idx].set(EquipmentEntry::Empty);
         state.powders[slot_idx].set(Vec::new());
+        on_close.run(());
+    };
+
+    let on_set_hash = move |is_crafted: bool| {
+        let raw = hash_input.get().trim().to_string();
+        if raw.is_empty() {
+            return;
+        }
+        let cleaned = raw
+            .strip_prefix("CR-")
+            .or_else(|| raw.strip_prefix("CI-"))
+            .unwrap_or(&raw)
+            .to_string();
+        if is_crafted {
+            state.equipment[slot_idx].set(EquipmentEntry::Crafted { hash: cleaned });
+        } else {
+            state.equipment[slot_idx].set(EquipmentEntry::Custom { hash: cleaned });
+        }
         on_close.run(());
     };
 
@@ -129,6 +154,29 @@ pub fn ItemPicker(slot_type: EquipmentSlot, #[prop(into)] on_close: Callback<()>
                     on:input=move |ev| search_text.set(event_target_value(&ev))
                 />
 
+                // Crafted/custom hash input
+                <div class="flex items-center gap-2">
+                    <input
+                        type="text"
+                        placeholder="CR-... or CI-... hash"
+                        class="w-full bg-surface border border-border-subtle rounded px-3 py-2 text-xs text-text-primary placeholder:text-text-dim focus-ring search-input-glow font-mono"
+                        prop:value=move || hash_input.get()
+                        on:input=move |ev| hash_input.set(event_target_value(&ev))
+                    />
+                    <button
+                        class="text-[0.55rem] font-display tracking-widest uppercase px-2 py-1 rounded border border-border-subtle text-text-dim hover:text-gold hover:border-gold/30 transition-colors"
+                        on:click=move |_| on_set_hash(true)
+                    >
+                        "CR"
+                    </button>
+                    <button
+                        class="text-[0.55rem] font-display tracking-widest uppercase px-2 py-1 rounded border border-border-subtle text-text-dim hover:text-gold hover:border-gold/30 transition-colors"
+                        on:click=move |_| on_set_hash(false)
+                    >
+                        "CI"
+                    </button>
+                </div>
+
                 // Rarity filters
                 <div class="flex flex-wrap gap-1.5">
                     <RarityFilterButton label="All" value=None selected=selected_rarity />
@@ -144,7 +192,12 @@ pub fn ItemPicker(slot_type: EquipmentSlot, #[prop(into)] on_close: Callback<()>
             <div class="builder-modal-body scrollbar-thin">
                 <div class="space-y-1">
                     {move || {
-                        let items = filtered_items();
+                        let mut items = filtered_items();
+                        items.sort_by(|a, b| {
+                            b.level
+                                .cmp(&a.level)
+                                .then_with(|| a.internal_name.cmp(&b.internal_name))
+                        });
                         if items.is_empty() {
                             view! {
                                 <div class="py-8 text-center text-text-dim text-sm">
