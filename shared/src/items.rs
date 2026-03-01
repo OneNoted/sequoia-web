@@ -30,6 +30,7 @@ pub struct WynnAspect {
     pub name: String,
     pub dungeon: String,
     pub rarity: String,
+    pub icon: Option<String>,
 }
 
 /// Query params for GET /api/aspects

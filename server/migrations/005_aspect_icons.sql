@@ -1,0 +1,1 @@
+ALTER TABLE wynn_aspects ADD COLUMN IF NOT EXISTS icon TEXT;

@@ -138,6 +138,8 @@ fn extract_sub_type(data: &serde_json::Value) -> Option<String> {
 struct AspectResponse {
     #[serde(rename = "Loot")]
     loot: HashMap<String, HashMap<String, Vec<String>>>,
+    #[serde(rename = "Icon", default)]
+    icon: HashMap<String, String>,
 }
 
 async fn sync_aspects(
@@ -157,12 +159,13 @@ async fn sync_aspects(
 
     let data: AspectResponse = resp.json().await?;
 
-    let mut all_aspects: Vec<(String, String, String)> = Vec::new(); // (name, dungeon, rarity)
+    let mut all_aspects: Vec<(String, String, String, Option<String>)> = Vec::new(); // (name, dungeon, rarity, icon)
 
     for (dungeon, rarities) in &data.loot {
         for (rarity, names) in rarities {
             for name in names {
-                all_aspects.push((name.clone(), dungeon.clone(), rarity.clone()));
+                let icon = data.icon.get(name).cloned();
+                all_aspects.push((name.clone(), dungeon.clone(), rarity.clone(), icon));
             }
         }
     }
@@ -171,19 +174,21 @@ async fn sync_aspects(
 
     // Upsert all aspects
     let mut success = 0u32;
-    for (name, dungeon, rarity) in &all_aspects {
+    for (name, dungeon, rarity, icon) in &all_aspects {
         let result = sqlx::query(
             r#"
-            INSERT INTO wynn_aspects (name, dungeon, rarity, updated_at)
-            VALUES ($1, $2, $3, now())
+            INSERT INTO wynn_aspects (name, dungeon, rarity, icon, updated_at)
+            VALUES ($1, $2, $3, $4, now())
             ON CONFLICT (name, dungeon) DO UPDATE SET
                 rarity = EXCLUDED.rarity,
+                icon = EXCLUDED.icon,
                 updated_at = now()
             "#,
         )
         .bind(name)
         .bind(dungeon)
         .bind(rarity)
+        .bind(icon)
         .execute(db)
         .await;
 
@@ -197,7 +202,7 @@ async fn sync_aspects(
     // Delete stale aspects not in current response
     let current_keys: Vec<(String, String)> = all_aspects
         .iter()
-        .map(|(n, d, _)| (n.clone(), d.clone()))
+        .map(|(n, d, _, _)| (n.clone(), d.clone()))
         .collect();
 
     if !current_keys.is_empty() {

@@ -92,6 +92,7 @@ struct AspectRow {
     name: String,
     dungeon: String,
     rarity: String,
+    icon: Option<String>,
 }
 
 pub async fn search_aspects(
@@ -100,7 +101,7 @@ pub async fn search_aspects(
 ) -> Result<Json<Vec<WynnAspect>>, StatusCode> {
     let rows: Vec<AspectRow> = sqlx::query_as(
         r#"
-        SELECT name, dungeon, rarity
+        SELECT name, dungeon, rarity, icon
         FROM wynn_aspects
         WHERE ($1::text IS NULL OR dungeon = $1)
           AND ($2::text IS NULL OR rarity = $2)
@@ -122,6 +123,7 @@ pub async fn search_aspects(
                 name: r.name,
                 dungeon: r.dungeon,
                 rarity: r.rarity,
+                icon: r.icon,
             })
             .collect(),
     ))

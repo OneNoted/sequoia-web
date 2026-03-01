@@ -19,13 +19,19 @@ fn rarity_color(rarity: &str) -> &'static str {
     }
 }
 
-fn rarity_bg(rarity: &str) -> &'static str {
-    match rarity {
-        "Mythic" => "rgba(170,0,170,0.06)",
-        "Fabled" => "rgba(255,85,85,0.06)",
-        "Legendary" => "rgba(85,255,255,0.06)",
-        _ => "rgba(154,149,144,0.04)",
-    }
+/// Extract class name from nori.fish icon filename.
+/// e.g. "static_warrior.png" → "warrior", "aspect_mage.gif" → "mage"
+fn icon_to_class(icon: &str) -> Option<&str> {
+    let stem = icon.rsplit_once('.').map(|(s, _)| s).unwrap_or(icon);
+    // Format: "static_{class}" or "aspect_{class}"
+    stem.split_once('_').map(|(_, class)| class)
+}
+
+/// Resolve local icon path for an aspect based on its nori.fish icon filename.
+fn resolve_aspect_icon(icon: &Option<String>) -> Option<String> {
+    let icon_str = icon.as_deref()?;
+    let class = icon_to_class(icon_str)?;
+    Some(format!("/images/wynn/aspects/{class}.png"))
 }
 
 #[component]
@@ -100,14 +106,14 @@ pub fn AspectList() -> impl IntoView {
                     let result = aspects.await;
                     match result {
                         Ok(aspect_list) => {
-                            // Group by dungeon
-                            let mut grouped: Vec<(String, String, Vec<(String, String)>)> = Vec::new();
+                            // Group by dungeon, now including icon
+                            let mut grouped: Vec<(String, String, Vec<(String, String, Option<String>)>)> = Vec::new();
 
                             for (code, full_name) in DUNGEON_NAMES {
-                                let dungeon_aspects: Vec<(String, String)> = aspect_list
+                                let dungeon_aspects: Vec<(String, String, Option<String>)> = aspect_list
                                     .iter()
                                     .filter(|a| a.dungeon == *code)
-                                    .map(|a| (a.name.clone(), a.rarity.clone()))
+                                    .map(|a| (a.name.clone(), a.rarity.clone(), a.icon.clone()))
                                     .collect();
 
                                 if !dungeon_aspects.is_empty() {
@@ -144,16 +150,24 @@ pub fn AspectList() -> impl IntoView {
                                                         {format!("{aspect_count}")}
                                                     </span>
                                                 </div>
-                                                // Aspect badges
+                                                // Aspect badges with icons
                                                 <div class="px-4 py-3 flex flex-wrap gap-1.5">
-                                                    {dungeon_aspects.into_iter().map(|(name, rarity)| {
+                                                    {dungeon_aspects.into_iter().map(|(name, rarity, icon)| {
                                                         let color = rarity_color(&rarity);
-                                                        let bg = rarity_bg(&rarity);
+                                                        let icon_path = resolve_aspect_icon(&icon);
                                                         view! {
                                                             <span
-                                                                class="inline-block text-[0.7rem] px-2.5 py-1 rounded-md font-display tracking-wide transition-colors duration-150 hover:brightness-125"
-                                                                style=format!("color: {color}; background: {bg}; border: 1px solid {color}20")
+                                                                class="inline-flex items-center gap-1.5 text-[0.7rem] px-2 py-1 rounded-md font-display tracking-wide transition-colors duration-150 hover:brightness-125"
+                                                                style=format!("color: {color}; background: {color}08; border: 1px solid {color}25")
                                                             >
+                                                                {icon_path.map(|path| view! {
+                                                                    <img
+                                                                        src=path
+                                                                        alt=""
+                                                                        class="w-4 h-4 object-contain flex-shrink-0"
+                                                                        style="image-rendering: pixelated"
+                                                                    />
+                                                                })}
                                                                 {name}
                                                             </span>
                                                         }
