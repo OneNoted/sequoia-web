@@ -127,11 +127,17 @@ impl BotState {
         Ok(())
     }
 
-    fn can_write_in_context(&self, channel_id: ChannelId, member: Option<&Member>) -> Result<()> {
+    async fn can_write_in_context(
+        &self,
+        ctx: &DiscordContext,
+        channel_id: ChannelId,
+        member: Option<&Member>,
+    ) -> Result<()> {
         if self.config.guides_channel_ids.is_empty() {
             anyhow::bail!("GUIDES_CHANNEL_IDS is empty; write commands are disabled.");
         }
-        if !self.config.guides_channel_ids.contains(&channel_id) {
+
+        if !self.is_allowlisted_guides_channel(ctx, channel_id).await? {
             anyhow::bail!("This channel is not allowlisted for guide write commands.");
         }
 
@@ -149,6 +155,29 @@ impl BotState {
         }
 
         Ok(())
+    }
+
+    async fn is_allowlisted_guides_channel(
+        &self,
+        ctx: &DiscordContext,
+        channel_id: ChannelId,
+    ) -> Result<bool> {
+        if self.config.guides_channel_ids.contains(&channel_id) {
+            return Ok(true);
+        }
+
+        let channel = channel_id
+            .to_channel(&ctx.http)
+            .await
+            .context("Failed to resolve Discord channel for allowlist check")?;
+
+        if let serenity::all::Channel::Guild(guild_channel) = channel
+            && let Some(parent_id) = guild_channel.parent_id
+        {
+            return Ok(self.config.guides_channel_ids.contains(&parent_id));
+        }
+
+        Ok(false)
     }
 
     fn actor_from_interaction(&self, interaction: &ModalInteraction) -> Result<GuideActor> {
@@ -400,10 +429,13 @@ async fn handle_guide_command(
             reply_ephemeral(ctx, command, &lines).await?;
         }
         "create" => {
-            state.can_write_in_context(
-                command.channel_id,
-                command.member.as_ref().map(|m| m.as_ref()),
-            )?;
+            state
+                .can_write_in_context(
+                    ctx,
+                    command.channel_id,
+                    command.member.as_ref().map(|m| m.as_ref()),
+                )
+                .await?;
 
             let modal = CreateModal::new("guide_create_modal", "Create Guide").components(vec![
                 CreateActionRow::InputText(
@@ -432,10 +464,13 @@ async fn handle_guide_command(
                 .await?;
         }
         "update" => {
-            state.can_write_in_context(
-                command.channel_id,
-                command.member.as_ref().map(|m| m.as_ref()),
-            )?;
+            state
+                .can_write_in_context(
+                    ctx,
+                    command.channel_id,
+                    command.member.as_ref().map(|m| m.as_ref()),
+                )
+                .await?;
 
             let slug = required_str_option(subcommand, "slug")?;
             let custom_id = format!("guide_update_modal:{slug}");
@@ -546,7 +581,9 @@ async fn handle_guide_create_modal(
     modal: &ModalInteraction,
     state: &Arc<BotState>,
 ) -> Result<()> {
-    state.can_write_in_context(modal.channel_id, modal.member.as_ref())?;
+    state
+        .can_write_in_context(ctx, modal.channel_id, modal.member.as_ref())
+        .await?;
     state.enforce_write_cooldown(modal.user.id).await?;
 
     let title = modal_value(modal, "title").context("Missing title input")?;
@@ -604,7 +641,9 @@ async fn handle_guide_update_modal(
     state: &Arc<BotState>,
     slug: &str,
 ) -> Result<()> {
-    state.can_write_in_context(modal.channel_id, modal.member.as_ref())?;
+    state
+        .can_write_in_context(ctx, modal.channel_id, modal.member.as_ref())
+        .await?;
     state.enforce_write_cooldown(modal.user.id).await?;
 
     let title = modal_value(modal, "title").filter(|v| !v.is_empty());
