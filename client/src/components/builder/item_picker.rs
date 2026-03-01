@@ -1,5 +1,6 @@
 use leptos::prelude::*;
 
+use sequoia_home_shared::builder::crafting::decode_crafted_hash;
 use sequoia_home_shared::builder::item::BuilderItem;
 use sequoia_home_shared::builder::types::{EquipmentEntry, EquipmentSlot};
 
@@ -105,7 +106,12 @@ pub fn ItemPicker(slot_type: EquipmentSlot, #[prop(into)] on_close: Callback<()>
             .unwrap_or(&raw)
             .to_string();
         if is_crafted {
-            state.equipment[slot_idx].set(EquipmentEntry::Crafted { hash: cleaned });
+            if let Some(source) = decode_crafted_hash(&cleaned) {
+                state.equipment[slot_idx].set(EquipmentEntry::Crafted {
+                    source,
+                    display_name: None,
+                });
+            }
         } else {
             state.equipment[slot_idx].set(EquipmentEntry::Custom { hash: cleaned });
         }

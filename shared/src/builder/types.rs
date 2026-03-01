@@ -330,13 +330,32 @@ pub enum BuildHashFormat {
     V24Binary,
 }
 
+/// WynnBuilder-compatible crafted source payload.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CraftedSourceData {
+    /// 6 ingredient IDs (4000 means empty slot).
+    pub ingredient_ids: [u16; 6],
+    pub recipe_id: u16,
+    /// Material tiers in range 1..=3.
+    pub material_tiers: [u8; 2],
+    /// 0=SLOW, 1=NORMAL, 2=FAST
+    pub attack_speed_index: u8,
+}
+
 /// One equipment slot entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EquipmentEntry {
     Empty,
-    Normal { name: String },
-    Crafted { hash: String },
-    Custom { hash: String },
+    Normal {
+        name: String,
+    },
+    Crafted {
+        source: CraftedSourceData,
+        display_name: Option<String>,
+    },
+    Custom {
+        hash: String,
+    },
 }
 
 impl Default for EquipmentEntry {

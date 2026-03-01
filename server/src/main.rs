@@ -60,6 +60,7 @@ async fn main() {
         include_str!("../migrations/005_aspect_icons.sql"),
         include_str!("../migrations/006_guide_command_audit.sql"),
         include_str!("../migrations/007_player_poller_state.sql"),
+        include_str!("../migrations/008_crafting_data.sql"),
     ] {
         for statement in migration.split(';') {
             let trimmed = statement.trim();
@@ -158,6 +159,11 @@ async fn main() {
         .route("/items/all", get(items::get_all_items))
         .route("/items/{name}", get(items::get_item))
         .route("/aspects", get(items::search_aspects))
+        .route("/crafting/recipes", get(items::get_crafting_recipes))
+        .route(
+            "/crafting/ingredients",
+            get(items::get_crafting_ingredients),
+        )
         .route(
             "/health",
             get(move || {

@@ -14,6 +14,7 @@ pub fn Nav() -> impl IntoView {
             || path.starts_with("/wiki")
             || path.starts_with("/items")
             || path.starts_with("/builder")
+            || path.starts_with("/crafter")
     });
 
     let user_ctx = expect_context::<CurrentUser>();
@@ -56,6 +57,9 @@ pub fn Nav() -> impl IntoView {
                     </A>
                     <A href="/builder" attr:class="text-xs font-display tracking-wide text-text-secondary hover:text-text-primary transition-colors uppercase">
                         "Builder"
+                    </A>
+                    <A href="/crafter" attr:class="text-xs font-display tracking-wide text-text-secondary hover:text-text-primary transition-colors uppercase">
+                        "Crafter"
                     </A>
 
                     // User area

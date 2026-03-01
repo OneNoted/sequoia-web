@@ -1,5 +1,6 @@
 use leptos::prelude::*;
 
+use sequoia_home_shared::builder::crafting::encode_crafted_hash;
 use sequoia_home_shared::builder::types::{EquipmentEntry, EquipmentSlot};
 
 use super::BuildState;
@@ -132,21 +133,35 @@ fn SlotButton(slot_type: EquipmentSlot, #[prop(into)] on_click: Callback<()>) ->
                         </span>
                     }.into_any()
                 }
-                (EquipmentEntry::Crafted { hash }, _) | (EquipmentEntry::Custom { hash }, _) => {
-                    let kind = if matches!(state.equipment[slot_idx].get(), EquipmentEntry::Crafted { .. }) {
-                        "Crafted"
-                    } else {
-                        "Custom"
-                    };
+                (EquipmentEntry::Crafted { source, display_name }, _) => {
+                    let hash = encode_crafted_hash(&source);
+                    let preview = hash.chars().take(22).collect::<String>();
+                    let title = display_name.unwrap_or_else(|| "Crafted".to_string());
+                    view! {
+                        <div class="equipment-icon" style="border-color: #f5c542">
+                            <span class="text-[0.55rem] font-display text-gold uppercase tracking-wider">
+                                "CR"
+                            </span>
+                        </div>
+                        <div class="min-w-0 flex-1">
+                            <div class="font-display text-xs tracking-wide truncate text-gold">{title}</div>
+                            <div class="text-[0.6rem] text-text-dim mt-0.5 font-mono truncate">{preview}</div>
+                        </div>
+                        <span class="text-[0.45rem] font-display tracking-widest uppercase px-1.5 py-0.5 rounded-sm flex-shrink-0 border border-gold/25 text-gold bg-gold/10">
+                            "HASH"
+                        </span>
+                    }.into_any()
+                }
+                (EquipmentEntry::Custom { hash }, _) => {
                     let preview = hash.chars().take(22).collect::<String>();
                     view! {
                         <div class="equipment-icon" style="border-color: #f5c542">
                             <span class="text-[0.55rem] font-display text-gold uppercase tracking-wider">
-                                {if kind == "Crafted" { "CR" } else { "CI" }}
+                                "CI"
                             </span>
                         </div>
                         <div class="min-w-0 flex-1">
-                            <div class="font-display text-xs tracking-wide truncate text-gold">{kind}</div>
+                            <div class="font-display text-xs tracking-wide truncate text-gold">"Custom"</div>
                             <div class="text-[0.6rem] text-text-dim mt-0.5 font-mono truncate">{preview}</div>
                         </div>
                         <span class="text-[0.45rem] font-display tracking-widest uppercase px-1.5 py-0.5 rounded-sm flex-shrink-0 border border-gold/25 text-gold bg-gold/10">

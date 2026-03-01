@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use super::build::BuildDefinition;
-use super::types::{AspectEntry, Element, EquipmentEntry, Powder, WynnClass};
+use super::types::{AspectEntry, CraftedSourceData, Element, EquipmentEntry, Powder, WynnClass};
 
 /// Custom Base64 alphabet used by WynnBuilder.
 const BASE64_CHARS: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+-";
@@ -173,9 +173,9 @@ fn encode_v24_build(def: &BuildDefinition, name_to_wb_id: &HashMap<String, u16>)
                     bv.append(0, 13);
                 }
             }
-            EquipmentEntry::Crafted { hash } => {
-                bv.append(1, 2); // kind = CRAFTED (sequoia v24 stores payload string)
-                append_string(&mut bv, hash);
+            EquipmentEntry::Crafted { source, .. } => {
+                bv.append(1, 2); // kind = CRAFTED (WB crafted bit payload)
+                write_crafted_bits(&mut bv, source);
             }
             EquipmentEntry::Custom { hash } => {
                 bv.append(2, 2); // kind = CUSTOM
@@ -303,8 +303,11 @@ fn decode_v24(
                     }
                 }
             }
-            1 => match read_string(bv, &mut pos) {
-                Some(hash) => EquipmentEntry::Crafted { hash },
+            1 => match read_crafted_bits(bv, &mut pos) {
+                Some(source) => EquipmentEntry::Crafted {
+                    source,
+                    display_name: None,
+                },
                 None => EquipmentEntry::Empty,
             },
             2 => match read_string(bv, &mut pos) {
@@ -467,13 +470,15 @@ fn decode_v23_compat(
                     }
                 }
             }
-            1 => {
-                // CRAFTED item (legacy format) - best effort skip
-                pos = skip_crafted_item(bv, pos);
-                def.equipment[internal_idx] = EquipmentEntry::Crafted {
-                    hash: "unsupported-crafted".to_string(),
-                };
-            }
+            1 => match read_crafted_bits(bv, &mut pos) {
+                Some(source) => {
+                    def.equipment[internal_idx] = EquipmentEntry::Crafted {
+                        source,
+                        display_name: None,
+                    };
+                }
+                None => break,
+            },
             2 => {
                 // CUSTOM item (legacy format stores length + 6-bit chars)
                 if pos + 12 > bv.len() {
@@ -637,6 +642,84 @@ fn read_string(bv: &BitVector, pos: &mut usize) -> Option<String> {
         *pos += 8;
     }
     String::from_utf8(bytes).ok()
+}
+
+/// Write WB crafted blob bits (102 bits + 6-bit alignment padding).
+fn write_crafted_bits(bv: &mut BitVector, source: &CraftedSourceData) {
+    let start = bv.len();
+
+    bv.append(0, 1); // legacy flag = binary
+    bv.append(2, 7); // crafted encoding version
+    for id in source.ingredient_ids {
+        bv.append(id as u32, 12);
+    }
+    bv.append(source.recipe_id as u32, 12);
+    bv.append(
+        source.material_tiers[0].saturating_sub(1).clamp(0, 7) as u32,
+        3,
+    );
+    bv.append(
+        source.material_tiers[1].saturating_sub(1).clamp(0, 7) as u32,
+        3,
+    );
+    bv.append(source.attack_speed_index.clamp(0, 15) as u32, 4);
+
+    // Pad each crafted blob to 6-bit boundary (WB behavior).
+    let used = bv.len() - start;
+    let pad = (6 - (used % 6)) % 6;
+    if pad > 0 {
+        bv.append(0, pad);
+    }
+}
+
+/// Read WB crafted blob bits (102 bits + optional 6-bit alignment padding).
+fn read_crafted_bits(bv: &BitVector, pos: &mut usize) -> Option<CraftedSourceData> {
+    let start = *pos;
+
+    if *pos + 8 > bv.len() {
+        return None;
+    }
+    let _legacy = bv.read_bits(*pos, 1);
+    *pos += 1;
+    let _version = bv.read_bits(*pos, 7);
+    *pos += 7;
+
+    let mut ingredient_ids = [4000u16; 6];
+    for id in &mut ingredient_ids {
+        if *pos + 12 > bv.len() {
+            return None;
+        }
+        *id = bv.read_bits(*pos, 12) as u16;
+        *pos += 12;
+    }
+
+    if *pos + 12 + 3 + 3 + 4 > bv.len() {
+        return None;
+    }
+    let recipe_id = bv.read_bits(*pos, 12) as u16;
+    *pos += 12;
+
+    let tier0 = (bv.read_bits(*pos, 3) as u8).saturating_add(1).clamp(1, 3);
+    *pos += 3;
+    let tier1 = (bv.read_bits(*pos, 3) as u8).saturating_add(1).clamp(1, 3);
+    *pos += 3;
+
+    let attack_speed_index = bv.read_bits(*pos, 4) as u8;
+    *pos += 4;
+
+    // Consume WB crafted blob alignment padding.
+    let used = *pos - start;
+    let pad = (6 - (used % 6)) % 6;
+    if *pos + pad <= bv.len() {
+        *pos += pad;
+    }
+
+    Some(CraftedSourceData {
+        ingredient_ids,
+        recipe_id,
+        material_tiers: [tier0, tier1],
+        attack_speed_index,
+    })
 }
 
 fn read_b64_string(bv: &BitVector, pos: &mut usize, len: usize) -> Option<String> {
@@ -803,45 +886,6 @@ fn powder_from_id(pid: u8) -> Option<Powder> {
     Some(Powder::new(Element::ALL[elem_idx], tier))
 }
 
-/// Skip past a crafted item's sub-encoding in legacy v23-style hashes.
-fn skip_crafted_item(bv: &BitVector, mut pos: usize) -> usize {
-    if pos + 13 <= bv.len() {
-        pos += 13;
-    }
-
-    for _ in 0..4 {
-        if pos + 2 > bv.len() {
-            break;
-        }
-        let ing_type = bv.read_bits(pos, 2);
-        pos += 2;
-
-        match ing_type {
-            0 => {}
-            1 => {
-                pos += 13;
-            }
-            _ => {
-                if pos + 12 <= bv.len() {
-                    let len = bv.read_bits(pos, 12) as usize;
-                    pos += 12;
-                    pos += len * 6;
-                }
-            }
-        }
-    }
-
-    pos += 24;
-    pos += 35;
-    if pos + 6 <= bv.len() {
-        let id_count = bv.read_bits(pos, 6) as usize;
-        pos += 6;
-        pos += id_count * 39;
-    }
-
-    pos
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -936,7 +980,13 @@ mod tests {
             hash: "CiHash".to_string(),
         };
         def.equipment[8] = EquipmentEntry::Crafted {
-            hash: "CrHash".to_string(),
+            source: CraftedSourceData {
+                ingredient_ids: [1, 2, 3, 4, 5, 4000],
+                recipe_id: 88,
+                material_tiers: [2, 3],
+                attack_speed_index: 1,
+            },
+            display_name: Some("Crafted Spear".to_string()),
         };
         def.level = 103;
         def.skill_points = [100, 50, 0, 0, 25];
@@ -954,7 +1004,18 @@ mod tests {
         assert_eq!(decoded.equipment[1], def.equipment[1]);
         assert_eq!(decoded.equipment[0], def.equipment[0]);
         assert_eq!(decoded.equipment[7], def.equipment[7]);
-        assert_eq!(decoded.equipment[8], def.equipment[8]);
+        assert_eq!(
+            decoded.equipment[8],
+            EquipmentEntry::Crafted {
+                source: CraftedSourceData {
+                    ingredient_ids: [1, 2, 3, 4, 5, 4000],
+                    recipe_id: 88,
+                    material_tiers: [2, 3],
+                    attack_speed_index: 1,
+                },
+                display_name: None,
+            }
+        );
         assert_eq!(decoded.level, 103);
         assert_eq!(decoded.skill_points, [100, 50, 0, 0, 25]);
         assert_eq!(decoded.tomes[0].as_deref(), Some("Tome of Testing"));

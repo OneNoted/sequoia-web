@@ -3,7 +3,8 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 
 use sequoia_home_shared::items::{
-    AspectSearchParams, ItemSearchParams, WynnAspect, WynnItemSummary,
+    AspectSearchParams, ItemSearchParams, WynnAspect, WynnCraftingIngredient, WynnCraftingRecipe,
+    WynnItemSummary,
 };
 
 use crate::state::AppState;
@@ -149,4 +150,66 @@ pub async fn search_aspects(
             })
             .collect(),
     ))
+}
+
+#[derive(sqlx::FromRow)]
+struct CraftingRecipeRow {
+    data: serde_json::Value,
+}
+
+pub async fn get_crafting_recipes(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<WynnCraftingRecipe>>, StatusCode> {
+    let rows: Vec<CraftingRecipeRow> = sqlx::query_as(
+        r#"
+        SELECT data
+        FROM wynn_crafting_recipes
+        ORDER BY level_max DESC, id ASC
+        "#,
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| {
+        tracing::error!("Failed to fetch crafting recipes: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        if let Ok(recipe) = serde_json::from_value::<WynnCraftingRecipe>(row.data) {
+            out.push(recipe);
+        }
+    }
+    Ok(Json(out))
+}
+
+#[derive(sqlx::FromRow)]
+struct CraftingIngredientRow {
+    data: serde_json::Value,
+}
+
+pub async fn get_crafting_ingredients(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<WynnCraftingIngredient>>, StatusCode> {
+    let rows: Vec<CraftingIngredientRow> = sqlx::query_as(
+        r#"
+        SELECT data
+        FROM wynn_crafting_ingredients
+        ORDER BY level DESC, id ASC
+        "#,
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| {
+        tracing::error!("Failed to fetch crafting ingredients: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        if let Ok(ing) = serde_json::from_value::<WynnCraftingIngredient>(row.data) {
+            out.push(ing);
+        }
+    }
+    Ok(Json(out))
 }

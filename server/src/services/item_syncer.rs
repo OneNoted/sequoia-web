@@ -3,8 +3,11 @@ use sqlx::PgPool;
 use std::collections::HashMap;
 use std::time::Duration;
 
+use sequoia_home_shared::items::{WynnCraftingIngredient, WynnCraftingRecipe};
+
 const ITEM_SYNC_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60); // 24 hours
 const ASPECT_SYNC_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60); // 6 hours
+const CRAFTING_SYNC_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60); // 24 hours
 
 pub async fn start_syncer(db: PgPool) {
     let client = reqwest::Client::builder()
@@ -35,8 +38,19 @@ pub async fn start_syncer(db: PgPool) {
         }
     });
 
+    let db_crafting = db.clone();
+    let client_crafting = client.clone();
+    let crafting_handle = tokio::spawn(async move {
+        loop {
+            if let Err(e) = sync_crafting(&client_crafting, &db_crafting).await {
+                tracing::error!("Crafting sync failed: {e}");
+            }
+            tokio::time::sleep(CRAFTING_SYNC_INTERVAL).await;
+        }
+    });
+
     // Wait on both (they loop forever)
-    let _ = tokio::join!(items_handle, aspects_handle);
+    let _ = tokio::join!(items_handle, aspects_handle, crafting_handle);
 }
 
 async fn sync_items(
@@ -230,6 +244,134 @@ async fn sync_aspects(
     }
 
     tracing::info!("Aspect sync complete: {success} upserted");
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct RecipesPayload {
+    recipes: Vec<WynnCraftingRecipe>,
+}
+
+async fn sync_crafting(
+    client: &reqwest::Client,
+    db: &PgPool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    tracing::info!("Syncing crafting datasets...");
+
+    let recipes_resp = client
+        .get("https://wynnbuilder.github.io/data/2.1.6.0/recipes.json")
+        .send()
+        .await?;
+    if !recipes_resp.status().is_success() {
+        return Err(format!("WB recipes API returned {}", recipes_resp.status()).into());
+    }
+    let recipes_payload: RecipesPayload = recipes_resp.json().await?;
+
+    let ingreds_resp = client
+        .get("https://wynnbuilder.github.io/data/2.1.6.0/ingreds.json")
+        .send()
+        .await?;
+    if !ingreds_resp.status().is_success() {
+        return Err(format!("WB ingreds API returned {}", ingreds_resp.status()).into());
+    }
+    let ingredients: Vec<WynnCraftingIngredient> = ingreds_resp.json().await?;
+
+    tracing::info!(
+        "Fetched {} crafting recipes and {} ingredients",
+        recipes_payload.recipes.len(),
+        ingredients.len()
+    );
+
+    let mut recipe_success = 0u32;
+    for recipe in &recipes_payload.recipes {
+        let result = sqlx::query(
+            r#"
+            INSERT INTO wynn_crafting_recipes
+                (id, name, recipe_type, skill, level_min, level_max, data, updated_at)
+            VALUES
+                ($1, $2, $3, $4, $5, $6, $7, now())
+            ON CONFLICT (id) DO UPDATE SET
+                name = EXCLUDED.name,
+                recipe_type = EXCLUDED.recipe_type,
+                skill = EXCLUDED.skill,
+                level_min = EXCLUDED.level_min,
+                level_max = EXCLUDED.level_max,
+                data = EXCLUDED.data,
+                updated_at = now()
+            "#,
+        )
+        .bind(recipe.id as i32)
+        .bind(&recipe.name)
+        .bind(&recipe.recipe_type)
+        .bind(&recipe.skill)
+        .bind(recipe.level.minimum)
+        .bind(recipe.level.maximum)
+        .bind(serde_json::to_value(recipe)?)
+        .execute(db)
+        .await;
+
+        if let Err(e) = result {
+            tracing::warn!("Failed to upsert crafting recipe {}: {e}", recipe.id);
+        } else {
+            recipe_success += 1;
+        }
+    }
+
+    let mut ing_success = 0u32;
+    for ing in &ingredients {
+        let result = sqlx::query(
+            r#"
+            INSERT INTO wynn_crafting_ingredients
+                (id, name, level, data, updated_at)
+            VALUES
+                ($1, $2, $3, $4, now())
+            ON CONFLICT (id) DO UPDATE SET
+                name = EXCLUDED.name,
+                level = EXCLUDED.level,
+                data = EXCLUDED.data,
+                updated_at = now()
+            "#,
+        )
+        .bind(ing.id as i32)
+        .bind(&ing.name)
+        .bind(ing.level)
+        .bind(serde_json::to_value(ing)?)
+        .execute(db)
+        .await;
+
+        if let Err(e) = result {
+            tracing::warn!("Failed to upsert crafting ingredient {}: {e}", ing.id);
+        } else {
+            ing_success += 1;
+        }
+    }
+
+    // Remove stale records that no longer exist upstream.
+    let recipe_ids: Vec<i32> = recipes_payload
+        .recipes
+        .iter()
+        .map(|r| r.id as i32)
+        .collect();
+    let ingredient_ids: Vec<i32> = ingredients.iter().map(|i| i.id as i32).collect();
+
+    if !recipe_ids.is_empty() {
+        let _ = sqlx::query("DELETE FROM wynn_crafting_recipes WHERE id <> ALL($1::int[])")
+            .bind(&recipe_ids)
+            .execute(db)
+            .await;
+    }
+    if !ingredient_ids.is_empty() {
+        let _ = sqlx::query("DELETE FROM wynn_crafting_ingredients WHERE id <> ALL($1::int[])")
+            .bind(&ingredient_ids)
+            .execute(db)
+            .await;
+    }
+
+    tracing::info!(
+        "Crafting sync complete: {} recipes, {} ingredients",
+        recipe_success,
+        ing_success
+    );
     Ok(())
 }
 

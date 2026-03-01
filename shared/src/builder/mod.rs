@@ -1,5 +1,6 @@
 pub mod build;
 pub mod calc;
+pub mod crafting;
 pub mod damage;
 pub mod defense;
 pub mod encode;

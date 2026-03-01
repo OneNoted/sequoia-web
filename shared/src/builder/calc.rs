@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use super::build::BuildDefinition;
+use super::crafting::crafted_entry_key;
 use super::damage::{calculate_melee_damage, calculate_spell_damage, melee_dps};
 use super::defense::{aggregate_element_defenses, calculate_ehp, calculate_health_regen};
 use super::item::BuilderItem;
@@ -17,10 +18,21 @@ pub fn calculate_build(def: &BuildDefinition, items: &HashMap<String, BuilderIte
     // Warn on entries we currently cannot resolve into stat payloads.
     for &slot in &EquipmentSlot::ALL {
         match &def.equipment[slot.index()] {
-            EquipmentEntry::Crafted { .. } => stats.warnings.push(format!(
-                "{}: crafted item stats are not applied yet",
-                slot.label()
-            )),
+            EquipmentEntry::Crafted {
+                source,
+                display_name,
+            } => {
+                let key = display_name
+                    .as_deref()
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| crafted_entry_key(source));
+                if !items.contains_key(&key) {
+                    stats.warnings.push(format!(
+                        "{}: crafted source present but unresolved (missing recipe/ingredient data)",
+                        slot.label()
+                    ));
+                }
+            }
             EquipmentEntry::Custom { .. } => stats.warnings.push(format!(
                 "{}: custom item stats are not applied yet",
                 slot.label()
@@ -33,10 +45,21 @@ pub fn calculate_build(def: &BuildDefinition, items: &HashMap<String, BuilderIte
     let equipped: Vec<(EquipmentSlot, &BuilderItem)> = EquipmentSlot::ALL
         .iter()
         .filter_map(|&slot| {
-            def.equipment[slot.index()]
-                .normal_name()
-                .and_then(|name| items.get(name))
-                .map(|item| (slot, item))
+            match &def.equipment[slot.index()] {
+                EquipmentEntry::Normal { name } => items.get(name),
+                EquipmentEntry::Crafted {
+                    source,
+                    display_name,
+                } => {
+                    let key = display_name
+                        .as_deref()
+                        .map(ToOwned::to_owned)
+                        .unwrap_or_else(|| crafted_entry_key(source));
+                    items.get(&key)
+                }
+                EquipmentEntry::Empty | EquipmentEntry::Custom { .. } => None,
+            }
+            .map(|item| (slot, item))
         })
         .collect();
 

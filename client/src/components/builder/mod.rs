@@ -16,11 +16,17 @@ use leptos::prelude::*;
 
 use sequoia_home_shared::builder::build::BuildDefinition;
 use sequoia_home_shared::builder::calc::calculate_build;
+use sequoia_home_shared::builder::crafting::{decode_crafted_hash, reconstruct_crafted_item};
 use sequoia_home_shared::builder::item::{BuilderItem, parse_builder_item};
 use sequoia_home_shared::builder::stats::BuildStats;
-use sequoia_home_shared::builder::types::{AspectEntry, EquipmentEntry, Powder, WynnClass};
+use sequoia_home_shared::builder::types::{
+    AspectEntry, EquipmentEntry, EquipmentSlot, Powder, WynnClass,
+};
+use sequoia_home_shared::items::{WynnCraftingIngredient, WynnCraftingRecipe};
 
-use crate::api::builder::{fetch_all_items, fetch_wynnbuilder_ids};
+use crate::api::builder::{
+    fetch_all_items, fetch_crafting_ingredients, fetch_crafting_recipes, fetch_wynnbuilder_ids,
+};
 
 use self::build_sharing::BuildSharing;
 use self::damage_display::DamageDisplay;
@@ -45,6 +51,8 @@ pub struct BuildState {
     pub ability_tree_text: RwSignal<String>,
     pub item_db: RwSignal<HashMap<String, BuilderItem>>,
     pub item_list: RwSignal<Vec<BuilderItem>>,
+    pub crafting_recipes: RwSignal<HashMap<u16, WynnCraftingRecipe>>,
+    pub crafting_ingredients: RwSignal<HashMap<u16, WynnCraftingIngredient>>,
     pub wb_id_to_name: RwSignal<HashMap<u16, String>>,
     pub wb_name_to_id: RwSignal<HashMap<String, u16>>,
     pub loading: RwSignal<bool>,
@@ -63,6 +71,8 @@ pub fn BuilderPage() -> impl IntoView {
         ability_tree_text: RwSignal::new(String::new()),
         item_db: RwSignal::new(HashMap::new()),
         item_list: RwSignal::new(Vec::new()),
+        crafting_recipes: RwSignal::new(HashMap::new()),
+        crafting_ingredients: RwSignal::new(HashMap::new()),
         wb_id_to_name: RwSignal::new(HashMap::new()),
         wb_name_to_id: RwSignal::new(HashMap::new()),
         loading: RwSignal::new(true),
@@ -75,6 +85,8 @@ pub fn BuilderPage() -> impl IntoView {
         let state = state.clone();
         leptos::task::spawn_local(async move {
             let items_result = fetch_all_items().await;
+            let recipes_result = fetch_crafting_recipes().await;
+            let ingredients_result = fetch_crafting_ingredients().await;
             let wb_result = fetch_wynnbuilder_ids().await;
 
             match items_result {
@@ -92,6 +104,34 @@ pub fn BuilderPage() -> impl IntoView {
                     web_sys::console::error_1(&format!("Failed to load item database: {e}").into());
                 }
             }
+            match recipes_result {
+                Ok(recipes) => {
+                    let mut map = HashMap::with_capacity(recipes.len());
+                    for r in recipes {
+                        map.insert(r.id, r);
+                    }
+                    state.crafting_recipes.set(map);
+                }
+                Err(e) => {
+                    web_sys::console::error_1(
+                        &format!("Failed to load crafting recipes: {e}").into(),
+                    );
+                }
+            }
+            match ingredients_result {
+                Ok(ingredients) => {
+                    let mut map = HashMap::with_capacity(ingredients.len());
+                    for ing in ingredients {
+                        map.insert(ing.id, ing);
+                    }
+                    state.crafting_ingredients.set(map);
+                }
+                Err(e) => {
+                    web_sys::console::error_1(
+                        &format!("Failed to load crafting ingredients: {e}").into(),
+                    );
+                }
+            }
 
             match wb_result {
                 Ok((id_to_name, name_to_id)) => {
@@ -106,6 +146,88 @@ pub fn BuilderPage() -> impl IntoView {
             }
 
             state.loading.set(false);
+        });
+    }
+
+    // Keep item_db in sync with crafted entries by reconstructing runtime BuilderItems.
+    {
+        let state = state.clone();
+        Effect::new(move |_| {
+            let base_items = state.item_list.get();
+            let recipes = state.crafting_recipes.get();
+            let ingredients = state.crafting_ingredients.get();
+            let equip_entries: [EquipmentEntry; 9] =
+                std::array::from_fn(|i| state.equipment[i].get());
+
+            let mut db = HashMap::with_capacity(base_items.len() + 16);
+            for item in base_items {
+                db.insert(item.internal_name.clone(), item);
+            }
+
+            for entry in equip_entries {
+                if let EquipmentEntry::Crafted {
+                    source,
+                    display_name,
+                } = entry
+                {
+                    if let Some(item) = reconstruct_crafted_item(
+                        &source,
+                        &recipes,
+                        &ingredients,
+                        display_name.as_deref(),
+                    ) {
+                        db.insert(item.internal_name.clone(), item);
+                    }
+                }
+            }
+
+            state.item_db.set(db);
+        });
+    }
+
+    // Import crafted-item query params from Crafter links once data is available.
+    {
+        let state = state.clone();
+        let query_applied = RwSignal::new(false);
+        Effect::new(move |_| {
+            if query_applied.get() || state.loading.get() {
+                return;
+            }
+            query_applied.set(true);
+
+            let Some(window) = web_sys::window() else {
+                return;
+            };
+            let Ok(search) = window.location().search() else {
+                return;
+            };
+            let Ok(params) = web_sys::UrlSearchParams::new_with_str(&search) else {
+                return;
+            };
+
+            if let Some(class_raw) = params.get("class") {
+                if let Some(class) = parse_class_param(&class_raw) {
+                    state.class.set(class);
+                }
+            }
+
+            let Some(crafted_raw) = params.get("crafted") else {
+                return;
+            };
+            let Some(source) = decode_crafted_hash(crafted_raw.trim()) else {
+                return;
+            };
+
+            let slot_idx = params
+                .get("slot")
+                .as_deref()
+                .and_then(slot_param_to_index)
+                .unwrap_or(EquipmentSlot::Weapon.index());
+
+            state.equipment[slot_idx].set(EquipmentEntry::Crafted {
+                source,
+                display_name: None,
+            });
         });
     }
 
@@ -213,6 +335,32 @@ fn parse_ability_tree(text: &str) -> Vec<u16> {
     text.split(',')
         .filter_map(|p| p.trim().parse::<u16>().ok())
         .collect()
+}
+
+fn slot_param_to_index(slot: &str) -> Option<usize> {
+    match slot.to_ascii_lowercase().as_str() {
+        "weapon" => Some(EquipmentSlot::Weapon.index()),
+        "helmet" => Some(EquipmentSlot::Helmet.index()),
+        "chestplate" => Some(EquipmentSlot::Chestplate.index()),
+        "leggings" => Some(EquipmentSlot::Leggings.index()),
+        "boots" => Some(EquipmentSlot::Boots.index()),
+        "ring" | "ring1" => Some(EquipmentSlot::Ring1.index()),
+        "ring2" => Some(EquipmentSlot::Ring2.index()),
+        "bracelet" => Some(EquipmentSlot::Bracelet.index()),
+        "necklace" => Some(EquipmentSlot::Necklace.index()),
+        _ => None,
+    }
+}
+
+fn parse_class_param(value: &str) -> Option<WynnClass> {
+    match value.to_ascii_lowercase().as_str() {
+        "warrior" => Some(WynnClass::Warrior),
+        "assassin" => Some(WynnClass::Assassin),
+        "mage" => Some(WynnClass::Mage),
+        "archer" => Some(WynnClass::Archer),
+        "shaman" => Some(WynnClass::Shaman),
+        _ => None,
+    }
 }
 
 #[component]

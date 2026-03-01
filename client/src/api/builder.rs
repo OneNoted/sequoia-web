@@ -2,14 +2,17 @@ use std::collections::HashMap;
 
 use gloo_net::http::Request;
 use gloo_storage::{LocalStorage, Storage};
-use sequoia_home_shared::items::WynnItemSummary;
+use sequoia_home_shared::items::{WynnCraftingIngredient, WynnCraftingRecipe, WynnItemSummary};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const CACHE_KEY: &str = "sequoia_builder_items";
 const WB_IDS_CACHE_KEY: &str = "sequoia_wb_ids";
+const CRAFT_RECIPES_CACHE_KEY: &str = "sequoia_craft_recipes_v1";
+const CRAFT_INGREDIENTS_CACHE_KEY: &str = "sequoia_craft_ingredients_v1";
 const CACHE_TTL_SECS: i64 = 3600; // 1 hour
 const WB_IDS_TTL_SECS: i64 = 86400; // 24 hours
+const CRAFTING_TTL_SECS: i64 = 86400; // 24 hours
 
 #[derive(Serialize, Deserialize)]
 struct CachedItems {
@@ -22,6 +25,18 @@ struct CachedWbIds {
     timestamp: i64,
     id_to_name: HashMap<u16, String>,
     name_to_id: HashMap<String, u16>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CachedCraftRecipes {
+    timestamp: i64,
+    recipes: Vec<WynnCraftingRecipe>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CachedCraftIngredients {
+    timestamp: i64,
+    ingredients: Vec<WynnCraftingIngredient>,
 }
 
 /// Fetch all items for the builder, using localStorage cache.
@@ -120,4 +135,62 @@ pub async fn fetch_wynnbuilder_ids() -> Result<(HashMap<u16, String>, HashMap<St
     let _ = LocalStorage::set(WB_IDS_CACHE_KEY, &cached);
 
     Ok((id_to_name, name_to_id))
+}
+
+pub async fn fetch_crafting_recipes() -> Result<Vec<WynnCraftingRecipe>, String> {
+    if let Ok(cached) = LocalStorage::get::<CachedCraftRecipes>(CRAFT_RECIPES_CACHE_KEY) {
+        let now = js_sys::Date::now() as i64 / 1000;
+        if now - cached.timestamp < CRAFTING_TTL_SECS {
+            return Ok(cached.recipes);
+        }
+    }
+
+    let resp = Request::get("/api/crafting/recipes")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.ok() {
+        return Err(format!(
+            "Failed to fetch crafting recipes: {}",
+            resp.status()
+        ));
+    }
+    let recipes: Vec<WynnCraftingRecipe> = resp.json().await.map_err(|e| e.to_string())?;
+
+    let cached = CachedCraftRecipes {
+        timestamp: js_sys::Date::now() as i64 / 1000,
+        recipes: recipes.clone(),
+    };
+    let _ = LocalStorage::set(CRAFT_RECIPES_CACHE_KEY, &cached);
+
+    Ok(recipes)
+}
+
+pub async fn fetch_crafting_ingredients() -> Result<Vec<WynnCraftingIngredient>, String> {
+    if let Ok(cached) = LocalStorage::get::<CachedCraftIngredients>(CRAFT_INGREDIENTS_CACHE_KEY) {
+        let now = js_sys::Date::now() as i64 / 1000;
+        if now - cached.timestamp < CRAFTING_TTL_SECS {
+            return Ok(cached.ingredients);
+        }
+    }
+
+    let resp = Request::get("/api/crafting/ingredients")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.ok() {
+        return Err(format!(
+            "Failed to fetch crafting ingredients: {}",
+            resp.status()
+        ));
+    }
+    let ingredients: Vec<WynnCraftingIngredient> = resp.json().await.map_err(|e| e.to_string())?;
+
+    let cached = CachedCraftIngredients {
+        timestamp: js_sys::Date::now() as i64 / 1000,
+        ingredients: ingredients.clone(),
+    };
+    let _ = LocalStorage::set(CRAFT_INGREDIENTS_CACHE_KEY, &cached);
+
+    Ok(ingredients)
 }
