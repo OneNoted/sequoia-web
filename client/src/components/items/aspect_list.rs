@@ -135,7 +135,7 @@ pub fn AspectList() -> impl IntoView {
                                     {grouped.into_iter().map(|(code, full_name, dungeon_aspects)| {
                                         let aspect_count = dungeon_aspects.len();
                                         view! {
-                                            <div class="bg-surface rounded-lg border border-border-subtle overflow-hidden">
+                                            <div class="bg-surface rounded-lg border border-border-subtle">
                                                 // Dungeon header
                                                 <div class="px-4 py-3 flex items-center gap-3 border-b border-border-subtle/50">
                                                     <span class="font-display text-[0.7rem] text-gold tracking-widest">
