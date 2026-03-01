@@ -569,10 +569,18 @@
   scrollbar-width: none;
   mask-image: linear-gradient(to right, transparent 0%, black 3%, black 97%, transparent 100%);
   -webkit-mask-image: linear-gradient(to right, transparent 0%, black 3%, black 97%, transparent 100%);
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: pan-y;
 }
 
 .filmstrip::-webkit-scrollbar {
   display: none;
+}
+
+.filmstrip.is-dragging {
+  cursor: grabbing;
 }
 
 .filmstrip-item {
