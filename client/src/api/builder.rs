@@ -58,7 +58,8 @@ pub async fn fetch_all_items() -> Result<Vec<WynnItemSummary>, String> {
 
 /// Fetch WynnBuilder item ID mappings from their items.json.
 /// Returns (wb_id -> name, name -> wb_id) hashmaps.
-pub async fn fetch_wynnbuilder_ids() -> Result<(HashMap<u16, String>, HashMap<String, u16>), String> {
+pub async fn fetch_wynnbuilder_ids() -> Result<(HashMap<u16, String>, HashMap<String, u16>), String>
+{
     // Check cache
     if let Ok(cached) = LocalStorage::get::<CachedWbIds>(WB_IDS_CACHE_KEY) {
         let now = js_sys::Date::now() as i64 / 1000;
@@ -73,7 +74,10 @@ pub async fn fetch_wynnbuilder_ids() -> Result<(HashMap<u16, String>, HashMap<St
         .map_err(|e| e.to_string())?;
 
     if !resp.ok() {
-        return Err(format!("Failed to fetch WynnBuilder items: {}", resp.status()));
+        return Err(format!(
+            "Failed to fetch WynnBuilder items: {}",
+            resp.status()
+        ));
     }
 
     let json: Value = resp.json().await.map_err(|e| e.to_string())?;
@@ -84,8 +88,14 @@ pub async fn fetch_wynnbuilder_ids() -> Result<(HashMap<u16, String>, HashMap<St
     if let Some(items) = json.get("items").and_then(|v| v.as_array()) {
         for item in items {
             let wb_id = item.get("id").and_then(|v| v.as_u64()).map(|v| v as u16);
-            let name = item.get("name").and_then(|v| v.as_str()).map(|s| s.to_string());
-            let display_name = item.get("displayName").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let name = item
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let display_name = item
+                .get("displayName")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
 
             if let (Some(id), Some(name)) = (wb_id, name) {
                 // Use displayName as canonical (more likely to match our item DB)

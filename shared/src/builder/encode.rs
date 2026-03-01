@@ -111,10 +111,7 @@ impl BitVector {
 }
 
 /// Encode a build definition to a WynnBuilder-compatible hash string.
-pub fn encode_build(
-    def: &BuildDefinition,
-    name_to_wb_id: &HashMap<String, u16>,
-) -> String {
+pub fn encode_build(def: &BuildDefinition, name_to_wb_id: &HashMap<String, u16>) -> String {
     let mut bv = BitVector::new();
 
     // Header: 6-bit flag + 10-bit version
@@ -189,10 +186,7 @@ pub fn encode_build(
 }
 
 /// Decode a WynnBuilder hash string into a BuildDefinition.
-pub fn decode_build(
-    hash: &str,
-    wb_id_to_name: &HashMap<u16, String>,
-) -> Option<BuildDefinition> {
+pub fn decode_build(hash: &str, wb_id_to_name: &HashMap<u16, String>) -> Option<BuildDefinition> {
     let bv = BitVector::from_base64(hash)?;
     let mut pos = 0;
 

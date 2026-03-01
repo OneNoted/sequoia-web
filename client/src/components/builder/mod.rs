@@ -87,7 +87,9 @@ pub fn BuilderPage() -> impl IntoView {
                     state.wb_name_to_id.set(name_to_id);
                 }
                 Err(e) => {
-                    web_sys::console::error_1(&format!("Failed to load WynnBuilder IDs: {e}").into());
+                    web_sys::console::error_1(
+                        &format!("Failed to load WynnBuilder IDs: {e}").into(),
+                    );
                 }
             }
 
