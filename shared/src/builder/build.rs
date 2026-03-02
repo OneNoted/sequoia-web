@@ -1,9 +1,12 @@
 use serde::{Deserialize, Serialize};
 
-use super::types::{AspectEntry, EquipmentEntry, Powder, SkillPoints, WynnClass};
+use super::types::{
+    AspectEntry, BUILDER_ASPECT_SLOT_COUNT, BUILDER_TOME_SLOT_COUNT, EquipmentEntry, Powder,
+    SkillPoints, WynnClass,
+};
 
 /// A complete build definition — the user's choices that drive calculation.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildDefinition {
     pub level: u8,
     pub class: WynnClass,
@@ -13,12 +16,14 @@ pub struct BuildDefinition {
     pub powders: [Vec<Powder>; 9],
     /// Manually assigned skill points
     pub skill_points: SkillPoints,
+    /// Extra SP granted by guild tomes [STR, DEX, INT, DEF, AGI].
+    pub guild_tome_skill_points: SkillPoints,
     /// Active ability tree node IDs
     pub ability_tree: Vec<u16>,
-    /// Tome slots (7 slots)
-    pub tomes: [Option<String>; 7],
+    /// Tome slots (14 total in WynnBuilder order)
+    pub tomes: [Option<String>; BUILDER_TOME_SLOT_COUNT],
     /// Aspect slots (5 slots)
-    pub aspects: [Option<AspectEntry>; 5],
+    pub aspects: [Option<AspectEntry>; BUILDER_ASPECT_SLOT_COUNT],
 }
 
 impl Default for BuildDefinition {
@@ -29,6 +34,7 @@ impl Default for BuildDefinition {
             equipment: Default::default(),
             powders: Default::default(),
             skill_points: [0; 5],
+            guild_tome_skill_points: [0; 5],
             ability_tree: Vec::new(),
             tomes: Default::default(),
             aspects: Default::default(),

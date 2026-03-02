@@ -67,14 +67,42 @@ pub fn calculate_build(
         })
         .collect();
 
+    // Collect tome entries independently from equipment slots.
+    let tome_items: Vec<&BuilderItem> = def
+        .tomes
+        .iter()
+        .filter_map(|name| {
+            let Some(name) = name.as_ref() else {
+                return None;
+            };
+            match items.get(name) {
+                Some(item) => Some(item),
+                None => {
+                    stats
+                        .warnings
+                        .push(format!("Tome not found in item database: {name}"));
+                    None
+                }
+            }
+        })
+        .collect();
+
     // ── Skill points ──
     let available_sp = level_to_available_sp(def.level);
     stats.available_skill_points = available_sp;
     stats.assigned_skill_points = def.skill_points;
 
-    // Total SP = manual + item bonuses
+    // Total SP = manual + guild tome bonus + item bonuses.
     let mut total_sp = def.skill_points;
+    for i in 0..5 {
+        total_sp[i] += def.guild_tome_skill_points[i];
+    }
     for (_, item) in &equipped {
+        for i in 0..5 {
+            total_sp[i] += item.skill_bonuses[i];
+        }
+    }
+    for item in &tome_items {
         for i in 0..5 {
             total_sp[i] += item.skill_bonuses[i];
         }
@@ -141,6 +169,11 @@ pub fn calculate_build(
     // ── Aggregate identifications ──
     let mut id_totals: HashMap<String, i32> = HashMap::new();
     for (_, item) in &equipped {
+        for (key, range) in &item.identifications {
+            *id_totals.entry(key.clone()).or_default() += range.raw;
+        }
+    }
+    for item in &tome_items {
         for (key, range) in &item.identifications {
             *id_totals.entry(key.clone()).or_default() += range.raw;
         }

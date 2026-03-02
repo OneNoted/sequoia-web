@@ -3,8 +3,9 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 
 use sequoia_home_shared::items::{
-    AspectSearchParams, ItemSearchParams, WynnAspect, WynnCraftingIngredient, WynnCraftingRecipe,
-    WynnItemSummary,
+    AspectSearchParams, ItemSearchParams, WynnAbilityTreeNode, WynnAspect, WynnBuilderAspect,
+    WynnBuilderTome, WynnCraftingIngredient, WynnCraftingRecipe, WynnItemSet, WynnItemSummary,
+    WynnMajorId, WynnWbItemMapEntry,
 };
 
 use crate::state::AppState;
@@ -212,4 +213,242 @@ pub async fn get_crafting_ingredients(
         }
     }
     Ok(Json(out))
+}
+
+#[derive(sqlx::FromRow)]
+struct BuilderTomeRow {
+    id: i32,
+    name: String,
+    tome_type: Option<String>,
+    tier: Option<String>,
+    level: i32,
+    data: serde_json::Value,
+}
+
+pub async fn get_builder_tomes(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<WynnBuilderTome>>, StatusCode> {
+    let rows: Vec<BuilderTomeRow> = sqlx::query_as(
+        r#"
+        SELECT id, name, tome_type, tier, level, data
+        FROM wynn_tomes
+        ORDER BY level DESC, name ASC
+        "#,
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| {
+        tracing::error!("Failed to fetch builder tomes: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| WynnBuilderTome {
+                id: r.id,
+                name: r.name,
+                tome_type: r.tome_type,
+                tier: r.tier,
+                level: r.level,
+                data: r.data,
+            })
+            .collect(),
+    ))
+}
+
+#[derive(sqlx::FromRow)]
+struct BuilderAspectRow {
+    class_name: String,
+    id: i32,
+    name: String,
+    tier: Option<String>,
+    level: i32,
+    data: serde_json::Value,
+}
+
+pub async fn get_builder_aspects(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<WynnBuilderAspect>>, StatusCode> {
+    let rows: Vec<BuilderAspectRow> = sqlx::query_as(
+        r#"
+        SELECT class_name, id, name, tier, level, data
+        FROM wynn_builder_aspects
+        ORDER BY class_name ASC, id ASC
+        "#,
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| {
+        tracing::error!("Failed to fetch builder aspects: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| WynnBuilderAspect {
+                class_name: r.class_name,
+                id: r.id,
+                name: r.name,
+                tier: r.tier,
+                level: r.level,
+                data: r.data,
+            })
+            .collect(),
+    ))
+}
+
+#[derive(sqlx::FromRow)]
+struct ATreeNodeRow {
+    class_name: String,
+    id: i32,
+    name: String,
+    level: i32,
+    data: serde_json::Value,
+}
+
+pub async fn get_builder_atree(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<WynnAbilityTreeNode>>, StatusCode> {
+    let rows: Vec<ATreeNodeRow> = sqlx::query_as(
+        r#"
+        SELECT class_name, id, name, level, data
+        FROM wynn_atree
+        ORDER BY class_name ASC, id ASC
+        "#,
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| {
+        tracing::error!("Failed to fetch ability tree data: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| WynnAbilityTreeNode {
+                class_name: r.class_name,
+                id: r.id,
+                name: r.name,
+                level: r.level,
+                data: r.data,
+            })
+            .collect(),
+    ))
+}
+
+#[derive(sqlx::FromRow)]
+struct SetRow {
+    name: String,
+    level: i32,
+    item_count: i32,
+    data: serde_json::Value,
+}
+
+pub async fn get_builder_sets(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<WynnItemSet>>, StatusCode> {
+    let rows: Vec<SetRow> = sqlx::query_as(
+        r#"
+        SELECT name, level, item_count, data
+        FROM wynn_sets
+        ORDER BY name ASC
+        "#,
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| {
+        tracing::error!("Failed to fetch set data: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| WynnItemSet {
+                name: r.name,
+                level: r.level,
+                item_count: r.item_count,
+                data: r.data,
+            })
+            .collect(),
+    ))
+}
+
+#[derive(sqlx::FromRow)]
+struct MajIdRow {
+    key: String,
+    name: String,
+    class_name: Option<String>,
+    level: i32,
+    data: serde_json::Value,
+}
+
+pub async fn get_builder_majids(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<WynnMajorId>>, StatusCode> {
+    let rows: Vec<MajIdRow> = sqlx::query_as(
+        r#"
+        SELECT key, name, class_name, level, data
+        FROM wynn_majids
+        ORDER BY name ASC, key ASC
+        "#,
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| {
+        tracing::error!("Failed to fetch major-id data: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| WynnMajorId {
+                key: r.key,
+                name: r.name,
+                class_name: r.class_name,
+                level: r.level,
+                data: r.data,
+            })
+            .collect(),
+    ))
+}
+
+#[derive(sqlx::FromRow)]
+struct WbMapRow {
+    id: i32,
+    name: String,
+    display_name: Option<String>,
+    item_type: Option<String>,
+    level: i32,
+    data: serde_json::Value,
+}
+
+pub async fn get_builder_wb_map(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<WynnWbItemMapEntry>>, StatusCode> {
+    let rows: Vec<WbMapRow> = sqlx::query_as(
+        r#"
+        SELECT id, name, display_name, item_type, level, data
+        FROM wynn_wb_item_map
+        ORDER BY id ASC
+        "#,
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| {
+        tracing::error!("Failed to fetch wb item map: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| WynnWbItemMapEntry {
+                id: r.id,
+                name: r.name,
+                display_name: r.display_name,
+                item_type: r.item_type,
+                level: r.level,
+                data: r.data,
+            })
+            .collect(),
+    ))
 }

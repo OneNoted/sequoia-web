@@ -228,6 +228,11 @@ impl EquipmentSlot {
     }
 }
 
+/// Full tome slot surface used by WynnBuilder-compatible builds.
+pub const BUILDER_TOME_SLOT_COUNT: usize = 14;
+/// Fixed aspect slot count.
+pub const BUILDER_ASPECT_SLOT_COUNT: usize = 5;
+
 /// The five Wynncraft character classes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WynnClass {
@@ -383,6 +388,14 @@ impl EquipmentEntry {
 pub struct AspectEntry {
     pub name: String,
     pub tier: u8,
+}
+
+/// Runtime ability-tree toggle/slider state attached to active nodes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ATreeToggleState {
+    pub node_id: u16,
+    pub enabled: bool,
+    pub slider_value: Option<f64>,
 }
 
 /// Build-time toggleable external buffs.

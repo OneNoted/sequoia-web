@@ -21,6 +21,7 @@ web-sys = { version = "0.3", features = [
     "HtmlCanvasElement",
     "CanvasRenderingContext2d",
     "Window",
+    "Location",
     "Document",
     "Element",
     "HtmlElement",
@@ -39,6 +40,8 @@ web-sys = { version = "0.3", features = [
     "Blob",
     "HtmlInputElement",
     "HtmlTextAreaElement",
+    "Url",
+    "UrlSearchParams",
 ] }
 js-sys = "0.3"
 gloo-net = "0.6"

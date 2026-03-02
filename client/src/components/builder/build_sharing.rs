@@ -12,12 +12,15 @@ pub fn BuildSharing(stats: Memo<BuildStats>) -> impl IntoView {
     let import_text = RwSignal::new(String::new());
     let show_import = RwSignal::new(false);
     let copied = RwSignal::new(false);
+    let current_hash = Memo::new(move |_| {
+        let def = super::collect_build_definition(&state);
+        let wb_name_to_id = state.wb_name_to_id.get();
+        encode_build(&def, &wb_name_to_id)
+    });
 
     // Share: encode current build to hash
     let on_share = move |_| {
-        let def = super::collect_build_definition(&state);
-        let wb_name_to_id = state.wb_name_to_id.get();
-        let hash = encode_build(&def, &wb_name_to_id);
+        let hash = current_hash.get();
 
         // Copy to clipboard via JS interop
         if let Some(window) = web_sys::window() {
@@ -108,6 +111,16 @@ pub fn BuildSharing(stats: Memo<BuildStats>) -> impl IntoView {
                 {move || if copied.get() { "Copied!" } else { "Share" }}
             </button>
 
+            <a
+                href=move || {
+                    let hash = current_hash.get();
+                    format!("/compare?a={}", js_sys::encode_uri_component(&hash))
+                }
+                class="text-[0.55rem] font-display tracking-widest uppercase px-3 py-1.5 rounded border border-border-subtle text-text-dim hover:text-gold hover:border-gold/30 transition-colors"
+            >
+                "Compare"
+            </a>
+
             // Import toggle
             <button
                 class="text-[0.55rem] font-display tracking-widest uppercase px-3 py-1.5 rounded border border-border-subtle text-text-dim hover:text-text-secondary transition-colors"
@@ -146,6 +159,24 @@ pub fn BuildSharing(stats: Memo<BuildStats>) -> impl IntoView {
 /// Extract hash from a WynnBuilder URL or raw hash string.
 fn extract_hash(input: &str) -> String {
     let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    if let Ok(url) = web_sys::Url::new(trimmed) {
+        let hash = url.hash();
+        if !hash.is_empty() {
+            return hash.trim_start_matches('#').to_string();
+        }
+        let params = url.search_params();
+        if let Some(value) = params.get("hash") {
+            return value;
+        }
+        if let Some(value) = params.get("a") {
+            return value;
+        }
+    }
+
     if let Some(pos) = trimmed.rfind('#') {
         trimmed[pos + 1..].to_string()
     } else {
@@ -167,6 +198,9 @@ fn apply_definition(
     }
     for (i, &sp) in def.skill_points.iter().enumerate() {
         state.skill_points[i].set(sp);
+    }
+    for (i, &sp) in def.guild_tome_skill_points.iter().enumerate() {
+        state.guild_tome_skill_points[i].set(sp);
     }
     for (i, tome) in def.tomes.iter().enumerate() {
         state.tomes[i].set(tome.clone());

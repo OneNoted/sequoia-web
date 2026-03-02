@@ -198,6 +198,9 @@ fn ResetButton() -> impl IntoView {
         for sig in &state.skill_points {
             sig.set(0);
         }
+        for sig in &state.guild_tome_skill_points {
+            sig.set(0);
+        }
         for sig in &state.tomes {
             sig.set(None);
         }

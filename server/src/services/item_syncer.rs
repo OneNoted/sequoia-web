@@ -7,7 +7,8 @@ use sequoia_home_shared::items::{WynnCraftingIngredient, WynnCraftingRecipe};
 
 const ITEM_SYNC_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60); // 24 hours
 const ASPECT_SYNC_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60); // 6 hours
-const CRAFTING_SYNC_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60); // 24 hours
+const BUILDER_DATA_SYNC_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60); // 24 hours
+const WB_DATA_VERSION: &str = "2.1.6.0";
 
 pub async fn start_syncer(db: PgPool) {
     let client = reqwest::Client::builder()
@@ -15,7 +16,7 @@ pub async fn start_syncer(db: PgPool) {
         .build()
         .expect("Failed to build HTTP client");
 
-    // Run both syncs immediately on startup, then on their respective intervals
+    // Run all syncers immediately on startup, then on their respective intervals.
     let db_items = db.clone();
     let client_items = client.clone();
     let items_handle = tokio::spawn(async move {
@@ -38,19 +39,19 @@ pub async fn start_syncer(db: PgPool) {
         }
     });
 
-    let db_crafting = db.clone();
-    let client_crafting = client.clone();
-    let crafting_handle = tokio::spawn(async move {
+    let db_builder = db.clone();
+    let client_builder = client.clone();
+    let builder_handle = tokio::spawn(async move {
         loop {
-            if let Err(e) = sync_crafting(&client_crafting, &db_crafting).await {
-                tracing::error!("Crafting sync failed: {e}");
+            if let Err(e) = sync_wynnbuilder_datasets(&client_builder, &db_builder).await {
+                tracing::error!("WynnBuilder dataset sync failed: {e}");
             }
-            tokio::time::sleep(CRAFTING_SYNC_INTERVAL).await;
+            tokio::time::sleep(BUILDER_DATA_SYNC_INTERVAL).await;
         }
     });
 
-    // Wait on both (they loop forever)
-    let _ = tokio::join!(items_handle, aspects_handle, crafting_handle);
+    // Wait on all handles (they loop forever).
+    let _ = tokio::join!(items_handle, aspects_handle, builder_handle);
 }
 
 async fn sync_items(
@@ -121,7 +122,7 @@ async fn sync_items(
 }
 
 fn extract_item_type(data: &serde_json::Value) -> String {
-    // The Wynncraft API uses different type fields
+    // The Wynncraft API uses different type fields.
     if let Some(t) = data.get("type").and_then(|v| v.as_str()) {
         return t.to_lowercase();
     }
@@ -138,7 +139,7 @@ fn extract_item_type(data: &serde_json::Value) -> String {
 }
 
 fn extract_sub_type(data: &serde_json::Value) -> Option<String> {
-    // Try each specific type field
+    // Try each specific type field.
     for key in &["weaponType", "armourType", "accessoryType", "subType"] {
         if let Some(v) = data.get(*key).and_then(|v| v.as_str()) {
             return Some(v.to_lowercase());
@@ -147,7 +148,7 @@ fn extract_sub_type(data: &serde_json::Value) -> Option<String> {
     None
 }
 
-/// nori.fish aspect API response shape
+/// nori.fish aspect API response shape.
 #[derive(Deserialize)]
 struct AspectResponse {
     #[serde(rename = "Loot")]
@@ -170,7 +171,7 @@ async fn sync_aspects(
 
     let data: AspectResponse = resp.json().await?;
 
-    let mut all_aspects: Vec<(String, String, String, Option<String>)> = Vec::new(); // (name, dungeon, rarity, icon)
+    let mut all_aspects: Vec<(String, String, String, Option<String>)> = Vec::new();
 
     for (dungeon, rarities) in &data.loot {
         for (rarity, names) in rarities {
@@ -183,7 +184,6 @@ async fn sync_aspects(
 
     tracing::info!("Fetched {} aspects from nori.fish", all_aspects.len());
 
-    // Upsert all aspects
     let mut success = 0u32;
     for (name, dungeon, rarity, icon) in &all_aspects {
         let result = sqlx::query(
@@ -210,14 +210,12 @@ async fn sync_aspects(
         }
     }
 
-    // Delete stale aspects not in current response
     let current_keys: Vec<(String, String)> = all_aspects
         .iter()
         .map(|(n, d, _, _)| (n.clone(), d.clone()))
         .collect();
 
     if !current_keys.is_empty() {
-        // Build arrays for the NOT IN check
         let names: Vec<&str> = current_keys.iter().map(|(n, _)| n.as_str()).collect();
         let dungeons: Vec<&str> = current_keys.iter().map(|(_, d)| d.as_str()).collect();
 
@@ -252,38 +250,86 @@ struct RecipesPayload {
     recipes: Vec<WynnCraftingRecipe>,
 }
 
-async fn sync_crafting(
+#[derive(Deserialize)]
+struct TomesPayload {
+    tomes: Vec<serde_json::Value>,
+}
+
+async fn sync_wynnbuilder_datasets(
     client: &reqwest::Client,
     db: &PgPool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    tracing::info!("Syncing crafting datasets...");
+    tracing::info!("Syncing WynnBuilder datasets (v{})...", WB_DATA_VERSION);
 
-    let recipes_resp = client
-        .get("https://wynnbuilder.github.io/data/2.1.6.0/recipes.json")
-        .send()
-        .await?;
-    if !recipes_resp.status().is_success() {
-        return Err(format!("WB recipes API returned {}", recipes_resp.status()).into());
-    }
-    let recipes_payload: RecipesPayload = recipes_resp.json().await?;
+    let recipes_payload: RecipesPayload =
+        fetch_json(client, wb_data_url("recipes.json").as_str()).await?;
+    let ingredients: Vec<WynnCraftingIngredient> =
+        fetch_json(client, wb_data_url("ingreds.json").as_str()).await?;
+    let tomes_payload: TomesPayload =
+        fetch_json(client, wb_data_url("tomes.json").as_str()).await?;
+    let aspects_json: serde_json::Value =
+        fetch_json(client, wb_data_url("aspects.json").as_str()).await?;
+    let atree_json: serde_json::Value =
+        fetch_json(client, wb_data_url("atree.json").as_str()).await?;
+    let majids_json: serde_json::Value =
+        fetch_json(client, wb_data_url("majid.json").as_str()).await?;
+    let wb_items_json: serde_json::Value =
+        fetch_json(client, wb_data_url("items.json").as_str()).await?;
 
-    let ingreds_resp = client
-        .get("https://wynnbuilder.github.io/data/2.1.6.0/ingreds.json")
-        .send()
-        .await?;
-    if !ingreds_resp.status().is_success() {
-        return Err(format!("WB ingreds API returned {}", ingreds_resp.status()).into());
-    }
-    let ingredients: Vec<WynnCraftingIngredient> = ingreds_resp.json().await?;
+    let sets_json: serde_json::Value =
+        match fetch_json::<serde_json::Value>(client, wb_data_url("sets.json").as_str()).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!("Failed to fetch sets.json, defaulting to empty set list: {e}");
+                serde_json::json!({})
+            }
+        };
+
+    let recipes_synced = upsert_recipes(db, &recipes_payload.recipes).await?;
+    let ingredients_synced = upsert_ingredients(db, &ingredients).await?;
+    let tomes_synced = upsert_tomes(db, &tomes_payload.tomes).await?;
+    let aspects_synced = upsert_builder_aspects(db, &aspects_json).await?;
+    let atree_synced = upsert_atree(db, &atree_json).await?;
+    let sets_synced = upsert_sets(db, &sets_json).await?;
+    let majids_synced = upsert_majids(db, &majids_json).await?;
+    let wb_map_synced = upsert_wb_item_map(db, &wb_items_json).await?;
 
     tracing::info!(
-        "Fetched {} crafting recipes and {} ingredients",
-        recipes_payload.recipes.len(),
-        ingredients.len()
+        "WynnBuilder sync complete: recipes={}, ingredients={}, tomes={}, builder_aspects={}, atree_nodes={}, sets={}, majids={}, wb_item_map={}",
+        recipes_synced,
+        ingredients_synced,
+        tomes_synced,
+        aspects_synced,
+        atree_synced,
+        sets_synced,
+        majids_synced,
+        wb_map_synced
     );
 
-    let mut recipe_success = 0u32;
-    for recipe in &recipes_payload.recipes {
+    Ok(())
+}
+
+async fn fetch_json<T: for<'de> Deserialize<'de>>(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<T, Box<dyn std::error::Error>> {
+    let resp = client.get(url).send().await?;
+    if !resp.status().is_success() {
+        return Err(format!("{} returned {}", url, resp.status()).into());
+    }
+    Ok(resp.json().await?)
+}
+
+fn wb_data_url(file: &str) -> String {
+    format!("https://wynnbuilder.github.io/data/{WB_DATA_VERSION}/{file}")
+}
+
+async fn upsert_recipes(
+    db: &PgPool,
+    recipes: &[WynnCraftingRecipe],
+) -> Result<u32, Box<dyn std::error::Error>> {
+    let mut success = 0u32;
+    for recipe in recipes {
         let result = sqlx::query(
             r#"
             INSERT INTO wynn_crafting_recipes
@@ -313,12 +359,31 @@ async fn sync_crafting(
         if let Err(e) = result {
             tracing::warn!("Failed to upsert crafting recipe {}: {e}", recipe.id);
         } else {
-            recipe_success += 1;
+            success += 1;
         }
     }
 
-    let mut ing_success = 0u32;
-    for ing in &ingredients {
+    let recipe_ids: Vec<i32> = recipes.iter().map(|r| r.id as i32).collect();
+    if !recipe_ids.is_empty() {
+        let _ = sqlx::query("DELETE FROM wynn_crafting_recipes WHERE id <> ALL($1::int[])")
+            .bind(&recipe_ids)
+            .execute(db)
+            .await;
+    } else {
+        let _ = sqlx::query("DELETE FROM wynn_crafting_recipes")
+            .execute(db)
+            .await;
+    }
+
+    Ok(success)
+}
+
+async fn upsert_ingredients(
+    db: &PgPool,
+    ingredients: &[WynnCraftingIngredient],
+) -> Result<u32, Box<dyn std::error::Error>> {
+    let mut success = 0u32;
+    for ing in ingredients {
         let result = sqlx::query(
             r#"
             INSERT INTO wynn_crafting_ingredients
@@ -342,37 +407,483 @@ async fn sync_crafting(
         if let Err(e) = result {
             tracing::warn!("Failed to upsert crafting ingredient {}: {e}", ing.id);
         } else {
-            ing_success += 1;
+            success += 1;
         }
     }
 
-    // Remove stale records that no longer exist upstream.
-    let recipe_ids: Vec<i32> = recipes_payload
-        .recipes
-        .iter()
-        .map(|r| r.id as i32)
-        .collect();
     let ingredient_ids: Vec<i32> = ingredients.iter().map(|i| i.id as i32).collect();
-
-    if !recipe_ids.is_empty() {
-        let _ = sqlx::query("DELETE FROM wynn_crafting_recipes WHERE id <> ALL($1::int[])")
-            .bind(&recipe_ids)
-            .execute(db)
-            .await;
-    }
     if !ingredient_ids.is_empty() {
         let _ = sqlx::query("DELETE FROM wynn_crafting_ingredients WHERE id <> ALL($1::int[])")
             .bind(&ingredient_ids)
             .execute(db)
             .await;
+    } else {
+        let _ = sqlx::query("DELETE FROM wynn_crafting_ingredients")
+            .execute(db)
+            .await;
     }
 
-    tracing::info!(
-        "Crafting sync complete: {} recipes, {} ingredients",
-        recipe_success,
-        ing_success
-    );
-    Ok(())
+    Ok(success)
+}
+
+async fn upsert_tomes(
+    db: &PgPool,
+    tomes: &[serde_json::Value],
+) -> Result<u32, Box<dyn std::error::Error>> {
+    let mut success = 0u32;
+    let mut ids = Vec::with_capacity(tomes.len());
+
+    for tome in tomes {
+        let id = tome.get("id").and_then(|v| v.as_i64()).unwrap_or(-1) as i32;
+        if id < 0 {
+            continue;
+        }
+
+        let name = extract_name(tome);
+        let tome_type = tome
+            .get("type")
+            .and_then(|v| v.as_str())
+            .map(ToOwned::to_owned);
+        let tier = tome
+            .get("tier")
+            .and_then(|v| v.as_str())
+            .map(ToOwned::to_owned);
+        let level = tome.get("lvl").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+
+        let result = sqlx::query(
+            r#"
+            INSERT INTO wynn_tomes (id, name, tome_type, tier, level, data, updated_at)
+            VALUES ($1, $2, $3, $4, $5, $6, now())
+            ON CONFLICT (id) DO UPDATE SET
+                name = EXCLUDED.name,
+                tome_type = EXCLUDED.tome_type,
+                tier = EXCLUDED.tier,
+                level = EXCLUDED.level,
+                data = EXCLUDED.data,
+                updated_at = now()
+            "#,
+        )
+        .bind(id)
+        .bind(&name)
+        .bind(&tome_type)
+        .bind(&tier)
+        .bind(level)
+        .bind(tome)
+        .execute(db)
+        .await;
+
+        if let Err(e) = result {
+            tracing::warn!("Failed to upsert tome {name} ({id}): {e}");
+        } else {
+            success += 1;
+            ids.push(id);
+        }
+    }
+
+    if !ids.is_empty() {
+        let _ = sqlx::query("DELETE FROM wynn_tomes WHERE id <> ALL($1::int[])")
+            .bind(&ids)
+            .execute(db)
+            .await;
+    } else {
+        let _ = sqlx::query("DELETE FROM wynn_tomes").execute(db).await;
+    }
+
+    Ok(success)
+}
+
+async fn upsert_builder_aspects(
+    db: &PgPool,
+    aspects: &serde_json::Value,
+) -> Result<u32, Box<dyn std::error::Error>> {
+    let mut success = 0u32;
+    let mut class_names = Vec::new();
+    let mut ids = Vec::new();
+
+    let Some(classes) = aspects.as_object() else {
+        return Ok(0);
+    };
+
+    for (class_name, entries) in classes {
+        let Some(entries) = entries.as_array() else {
+            continue;
+        };
+
+        for entry in entries {
+            let id = entry.get("id").and_then(|v| v.as_i64()).unwrap_or(-1) as i32;
+            if id < 0 {
+                continue;
+            }
+
+            let name = extract_name(entry);
+            let tier = entry
+                .get("tier")
+                .and_then(|v| v.as_str())
+                .map(ToOwned::to_owned);
+            let level = aspect_level(entry);
+
+            let result = sqlx::query(
+                r#"
+                INSERT INTO wynn_builder_aspects
+                    (class_name, id, name, tier, level, data, updated_at)
+                VALUES
+                    ($1, $2, $3, $4, $5, $6, now())
+                ON CONFLICT (class_name, id) DO UPDATE SET
+                    name = EXCLUDED.name,
+                    tier = EXCLUDED.tier,
+                    level = EXCLUDED.level,
+                    data = EXCLUDED.data,
+                    updated_at = now()
+                "#,
+            )
+            .bind(class_name)
+            .bind(id)
+            .bind(&name)
+            .bind(&tier)
+            .bind(level)
+            .bind(entry)
+            .execute(db)
+            .await;
+
+            if let Err(e) = result {
+                tracing::warn!("Failed to upsert builder aspect {class_name}/{id}: {e}");
+            } else {
+                success += 1;
+                class_names.push(class_name.clone());
+                ids.push(id);
+            }
+        }
+    }
+
+    if !ids.is_empty() {
+        let _ = sqlx::query(
+            r#"
+            DELETE FROM wynn_builder_aspects a
+            WHERE NOT EXISTS (
+                SELECT 1 FROM unnest($1::text[], $2::int[]) AS t(class_name, id)
+                WHERE a.class_name = t.class_name AND a.id = t.id
+            )
+            "#,
+        )
+        .bind(&class_names)
+        .bind(&ids)
+        .execute(db)
+        .await;
+    } else {
+        let _ = sqlx::query("DELETE FROM wynn_builder_aspects")
+            .execute(db)
+            .await;
+    }
+
+    Ok(success)
+}
+
+async fn upsert_atree(
+    db: &PgPool,
+    atree: &serde_json::Value,
+) -> Result<u32, Box<dyn std::error::Error>> {
+    let mut success = 0u32;
+    let mut class_names = Vec::new();
+    let mut ids = Vec::new();
+
+    let Some(classes) = atree.as_object() else {
+        return Ok(0);
+    };
+
+    for (class_name, nodes) in classes {
+        let Some(nodes) = nodes.as_array() else {
+            continue;
+        };
+
+        for node in nodes {
+            let id = node.get("id").and_then(|v| v.as_i64()).unwrap_or(-1) as i32;
+            if id < 0 {
+                continue;
+            }
+            let name = node
+                .get("display_name")
+                .and_then(|v| v.as_str())
+                .or_else(|| node.get("name").and_then(|v| v.as_str()))
+                .unwrap_or("Unnamed Node")
+                .to_string();
+            let level = node.get("level").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+
+            let result = sqlx::query(
+                r#"
+                INSERT INTO wynn_atree (class_name, id, name, level, data, updated_at)
+                VALUES ($1, $2, $3, $4, $5, now())
+                ON CONFLICT (class_name, id) DO UPDATE SET
+                    name = EXCLUDED.name,
+                    level = EXCLUDED.level,
+                    data = EXCLUDED.data,
+                    updated_at = now()
+                "#,
+            )
+            .bind(class_name)
+            .bind(id)
+            .bind(&name)
+            .bind(level)
+            .bind(node)
+            .execute(db)
+            .await;
+
+            if let Err(e) = result {
+                tracing::warn!("Failed to upsert atree node {class_name}/{id}: {e}");
+            } else {
+                success += 1;
+                class_names.push(class_name.clone());
+                ids.push(id);
+            }
+        }
+    }
+
+    if !ids.is_empty() {
+        let _ = sqlx::query(
+            r#"
+            DELETE FROM wynn_atree a
+            WHERE NOT EXISTS (
+                SELECT 1 FROM unnest($1::text[], $2::int[]) AS t(class_name, id)
+                WHERE a.class_name = t.class_name AND a.id = t.id
+            )
+            "#,
+        )
+        .bind(&class_names)
+        .bind(&ids)
+        .execute(db)
+        .await;
+    } else {
+        let _ = sqlx::query("DELETE FROM wynn_atree").execute(db).await;
+    }
+
+    Ok(success)
+}
+
+async fn upsert_sets(
+    db: &PgPool,
+    sets: &serde_json::Value,
+) -> Result<u32, Box<dyn std::error::Error>> {
+    let mut success = 0u32;
+    let mut set_names = Vec::new();
+
+    let Some(sets_obj) = sets.as_object() else {
+        return Ok(0);
+    };
+
+    for (name, payload) in sets_obj {
+        let item_count = payload
+            .get("items")
+            .and_then(|v| v.as_array())
+            .map(|v| v.len() as i32)
+            .unwrap_or(0);
+        let level = payload.get("level").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+
+        let result = sqlx::query(
+            r#"
+            INSERT INTO wynn_sets (name, level, item_count, data, updated_at)
+            VALUES ($1, $2, $3, $4, now())
+            ON CONFLICT (name) DO UPDATE SET
+                level = EXCLUDED.level,
+                item_count = EXCLUDED.item_count,
+                data = EXCLUDED.data,
+                updated_at = now()
+            "#,
+        )
+        .bind(name)
+        .bind(level)
+        .bind(item_count)
+        .bind(payload)
+        .execute(db)
+        .await;
+
+        if let Err(e) = result {
+            tracing::warn!("Failed to upsert set {name}: {e}");
+        } else {
+            success += 1;
+            set_names.push(name.clone());
+        }
+    }
+
+    if !set_names.is_empty() {
+        let _ = sqlx::query("DELETE FROM wynn_sets WHERE name <> ALL($1::text[])")
+            .bind(&set_names)
+            .execute(db)
+            .await;
+    } else {
+        let _ = sqlx::query("DELETE FROM wynn_sets").execute(db).await;
+    }
+
+    Ok(success)
+}
+
+async fn upsert_majids(
+    db: &PgPool,
+    majids: &serde_json::Value,
+) -> Result<u32, Box<dyn std::error::Error>> {
+    let mut success = 0u32;
+    let mut keys = Vec::new();
+
+    let Some(majid_obj) = majids.as_object() else {
+        return Ok(0);
+    };
+
+    for (key, payload) in majid_obj {
+        let name = payload
+            .get("displayName")
+            .and_then(|v| v.as_str())
+            .unwrap_or(key)
+            .to_string();
+        let class_name = payload
+            .get("abilities")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|abil| abil.get("class"))
+            .and_then(|v| v.as_str())
+            .map(ToOwned::to_owned);
+        let level = payload.get("level").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+
+        let result = sqlx::query(
+            r#"
+            INSERT INTO wynn_majids (key, name, class_name, level, data, updated_at)
+            VALUES ($1, $2, $3, $4, $5, now())
+            ON CONFLICT (key) DO UPDATE SET
+                name = EXCLUDED.name,
+                class_name = EXCLUDED.class_name,
+                level = EXCLUDED.level,
+                data = EXCLUDED.data,
+                updated_at = now()
+            "#,
+        )
+        .bind(key)
+        .bind(&name)
+        .bind(&class_name)
+        .bind(level)
+        .bind(payload)
+        .execute(db)
+        .await;
+
+        if let Err(e) = result {
+            tracing::warn!("Failed to upsert major-id {key}: {e}");
+        } else {
+            success += 1;
+            keys.push(key.clone());
+        }
+    }
+
+    if !keys.is_empty() {
+        let _ = sqlx::query("DELETE FROM wynn_majids WHERE key <> ALL($1::text[])")
+            .bind(&keys)
+            .execute(db)
+            .await;
+    } else {
+        let _ = sqlx::query("DELETE FROM wynn_majids").execute(db).await;
+    }
+
+    Ok(success)
+}
+
+async fn upsert_wb_item_map(
+    db: &PgPool,
+    wb_items: &serde_json::Value,
+) -> Result<u32, Box<dyn std::error::Error>> {
+    let items = wb_items
+        .get("items")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let mut success = 0u32;
+    let mut ids = Vec::with_capacity(items.len());
+
+    for payload in items {
+        let id = payload.get("id").and_then(|v| v.as_i64()).unwrap_or(-1) as i32;
+        if id < 0 {
+            continue;
+        }
+
+        let name = payload
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        if name.is_empty() {
+            continue;
+        }
+
+        let display_name = payload
+            .get("displayName")
+            .and_then(|v| v.as_str())
+            .map(ToOwned::to_owned);
+        let item_type = payload
+            .get("type")
+            .and_then(|v| v.as_str())
+            .map(ToOwned::to_owned);
+        let level = payload.get("lvl").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+
+        let result = sqlx::query(
+            r#"
+            INSERT INTO wynn_wb_item_map (id, name, display_name, item_type, level, data, updated_at)
+            VALUES ($1, $2, $3, $4, $5, $6, now())
+            ON CONFLICT (id) DO UPDATE SET
+                name = EXCLUDED.name,
+                display_name = EXCLUDED.display_name,
+                item_type = EXCLUDED.item_type,
+                level = EXCLUDED.level,
+                data = EXCLUDED.data,
+                updated_at = now()
+            "#,
+        )
+        .bind(id)
+        .bind(&name)
+        .bind(&display_name)
+        .bind(&item_type)
+        .bind(level)
+        .bind(&payload)
+        .execute(db)
+        .await;
+
+        if let Err(e) = result {
+            tracing::warn!("Failed to upsert wb-map record {} ({id}): {e}", name);
+        } else {
+            success += 1;
+            ids.push(id);
+        }
+    }
+
+    if !ids.is_empty() {
+        let _ = sqlx::query("DELETE FROM wynn_wb_item_map WHERE id <> ALL($1::int[])")
+            .bind(&ids)
+            .execute(db)
+            .await;
+    } else {
+        let _ = sqlx::query("DELETE FROM wynn_wb_item_map")
+            .execute(db)
+            .await;
+    }
+
+    Ok(success)
+}
+
+fn extract_name(value: &serde_json::Value) -> String {
+    value
+        .get("displayName")
+        .and_then(|v| v.as_str())
+        .or_else(|| value.get("name").and_then(|v| v.as_str()))
+        .unwrap_or("Unknown")
+        .to_string()
+}
+
+fn aspect_level(value: &serde_json::Value) -> i32 {
+    value
+        .get("tiers")
+        .and_then(|v| v.as_array())
+        .map(|tiers| {
+            tiers
+                .iter()
+                .filter_map(|tier| tier.get("threshold").and_then(|v| v.as_i64()))
+                .max()
+                .unwrap_or(0) as i32
+        })
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -429,5 +940,23 @@ mod tests {
     #[test]
     fn extract_sub_type_returns_none_when_missing() {
         assert_eq!(extract_sub_type(&json!({})), None);
+    }
+
+    #[test]
+    fn extract_name_prefers_display_name() {
+        let data = json!({"displayName": "Shown", "name": "Internal"});
+        assert_eq!(extract_name(&data), "Shown");
+    }
+
+    #[test]
+    fn aspect_level_uses_max_threshold() {
+        let data = json!({
+            "tiers": [
+                {"threshold": 1},
+                {"threshold": 15},
+                {"threshold": 75}
+            ]
+        });
+        assert_eq!(aspect_level(&data), 75);
     }
 }

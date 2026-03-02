@@ -122,3 +122,65 @@ pub struct WynnCraftingIngredient {
     #[serde(rename = "posMods")]
     pub pos_mods: WynnCraftingIngredientMods,
 }
+
+/// Tome dataset entry from GET /api/builder/tomes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WynnBuilderTome {
+    pub id: i32,
+    pub name: String,
+    pub tome_type: Option<String>,
+    pub tier: Option<String>,
+    pub level: i32,
+    pub data: serde_json::Value,
+}
+
+/// Aspect dataset entry from GET /api/builder/aspects.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WynnBuilderAspect {
+    pub class_name: String,
+    pub id: i32,
+    pub name: String,
+    pub tier: Option<String>,
+    pub level: i32,
+    pub data: serde_json::Value,
+}
+
+/// Ability tree node from GET /api/builder/atree.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WynnAbilityTreeNode {
+    pub class_name: String,
+    pub id: i32,
+    pub name: String,
+    pub level: i32,
+    pub data: serde_json::Value,
+}
+
+/// Set definition from GET /api/builder/sets.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WynnItemSet {
+    pub name: String,
+    pub level: i32,
+    pub item_count: i32,
+    pub data: serde_json::Value,
+}
+
+/// Major ID metadata from GET /api/builder/majids.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WynnMajorId {
+    pub key: String,
+    pub name: String,
+    pub class_name: Option<String>,
+    pub level: i32,
+    pub data: serde_json::Value,
+}
+
+/// WynnBuilder item map record from GET /api/builder/wb-map.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WynnWbItemMapEntry {
+    pub id: i32,
+    pub name: String,
+    pub display_name: Option<String>,
+    pub item_type: Option<String>,
+    pub level: i32,
+    pub data: serde_json::Value,
+}

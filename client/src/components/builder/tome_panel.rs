@@ -1,5 +1,7 @@
 use leptos::prelude::*;
 
+use sequoia_home_shared::builder::types::{BUILDER_TOME_SLOT_COUNT, Element};
+
 use super::BuildState;
 
 #[component]
@@ -8,17 +10,10 @@ pub fn TomePanel() -> impl IntoView {
 
     let tome_suggestions = move || {
         let mut names: Vec<String> = state
-            .item_list
+            .builder_tomes
             .get()
             .into_iter()
-            .filter(|item| {
-                item.item_type.eq_ignore_ascii_case("tome")
-                    || item
-                        .sub_type
-                        .as_deref()
-                        .is_some_and(|s| s.eq_ignore_ascii_case("tome"))
-            })
-            .map(|item| item.internal_name)
+            .map(|tome| tome.name)
             .collect();
         names.sort();
         names.dedup();
@@ -38,12 +33,13 @@ pub fn TomePanel() -> impl IntoView {
                 }).collect::<Vec<_>>()}
             </datalist>
 
-            <div class="space-y-2">
-                {(0..7).map(|i| {
+            <div class="grid md:grid-cols-2 gap-2">
+                {(0..BUILDER_TOME_SLOT_COUNT).map(|i| {
                     let sig = state.tomes[i];
+                    let label = format!("T{}", i + 1);
                     view! {
                         <div class="flex items-center gap-2">
-                            <span class="w-10 text-[0.55rem] font-display text-text-dim tracking-wider">{format!("T{}", i + 1)}</span>
+                            <span class="w-8 text-[0.55rem] font-display text-text-dim tracking-wider">{label}</span>
                             <input
                                 type="text"
                                 list="builder-tome-suggestions"
@@ -63,6 +59,34 @@ pub fn TomePanel() -> impl IntoView {
                         </div>
                     }
                 }).collect::<Vec<_>>()}
+            </div>
+
+            <div class="mt-3 pt-3 border-t border-border-subtle/40 space-y-2">
+                <div class="text-[0.55rem] font-display text-text-dim tracking-widest uppercase">"Guild Tome SP"</div>
+                <div class="grid grid-cols-5 gap-2">
+                    {Element::ALL.iter().enumerate().map(|(i, element)| {
+                        let sig = state.guild_tome_skill_points[i];
+                        let label = element.short_name().to_string();
+                        view! {
+                            <label class="text-[0.55rem] text-text-dim">
+                                {label.clone()}
+                                <input
+                                    type="number"
+                                    min="0"
+                                    max="200"
+                                    class="w-full mt-1 bg-surface border border-border-subtle rounded px-1.5 py-1 text-[0.65rem] text-text-primary font-mono text-center focus-ring"
+                                    prop:value=move || sig.get().to_string()
+                                    on:change=move |ev| {
+                                        let value = event_target_value(&ev);
+                                        if let Ok(parsed) = value.parse::<i32>() {
+                                            sig.set(parsed.clamp(0, 200));
+                                        }
+                                    }
+                                />
+                            </label>
+                        }
+                    }).collect::<Vec<_>>()}
+                </div>
             </div>
         </div>
     }

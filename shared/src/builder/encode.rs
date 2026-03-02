@@ -190,7 +190,7 @@ fn encode_v24_build(def: &BuildDefinition, name_to_wb_id: &HashMap<String, u16>)
         }
     }
 
-    // Tomes: 1-bit has_tomes
+    // Tomes: 1-bit has_tomes (14 slots).
     let has_tomes = def.tomes.iter().any(|t| t.is_some());
     bv.append(if has_tomes { 1 } else { 0 }, 1);
     if has_tomes {
@@ -336,7 +336,7 @@ fn decode_v24(
         let has_tomes = bv.read_bits(pos, 1);
         pos += 1;
         if has_tomes == 1 {
-            for i in 0..7 {
+            for i in 0..def.tomes.len() {
                 if pos >= bv.len() {
                     break;
                 }

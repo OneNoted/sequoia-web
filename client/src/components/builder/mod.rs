@@ -23,12 +23,18 @@ use sequoia_home_shared::builder::crafting::{decode_crafted_hash, reconstruct_cr
 use sequoia_home_shared::builder::item::{BuilderItem, parse_builder_item};
 use sequoia_home_shared::builder::stats::BuildStats;
 use sequoia_home_shared::builder::types::{
-    AspectEntry, BuffToggles, EquipmentEntry, EquipmentSlot, Powder, WynnClass,
+    AspectEntry, BUILDER_TOME_SLOT_COUNT, BuffToggles, EquipmentEntry, EquipmentSlot, Powder,
+    WynnClass,
 };
-use sequoia_home_shared::items::{WynnCraftingIngredient, WynnCraftingRecipe};
+use sequoia_home_shared::items::{
+    WynnAbilityTreeNode, WynnBuilderAspect, WynnBuilderTome, WynnCraftingIngredient,
+    WynnCraftingRecipe, WynnItemSet, WynnMajorId,
+};
 
 use crate::api::builder::{
-    fetch_all_items, fetch_crafting_ingredients, fetch_crafting_recipes, fetch_wynnbuilder_ids,
+    fetch_all_items, fetch_builder_aspects, fetch_builder_atree, fetch_builder_majids,
+    fetch_builder_sets, fetch_builder_tomes, fetch_crafting_ingredients, fetch_crafting_recipes,
+    fetch_wynnbuilder_ids,
 };
 
 use self::buffs_panel::BuffsPanel;
@@ -52,7 +58,8 @@ pub struct BuildState {
     pub equipment: [RwSignal<EquipmentEntry>; 9],
     pub powders: [RwSignal<Vec<Powder>>; 9],
     pub skill_points: [RwSignal<i32>; 5],
-    pub tomes: [RwSignal<Option<String>>; 7],
+    pub guild_tome_skill_points: [RwSignal<i32>; 5],
+    pub tomes: [RwSignal<Option<String>>; BUILDER_TOME_SLOT_COUNT],
     pub aspects: [RwSignal<Option<AspectEntry>>; 5],
     pub ability_tree_text: RwSignal<String>,
     pub radiance: RwSignal<bool>,
@@ -66,6 +73,11 @@ pub struct BuildState {
     pub item_list: RwSignal<Vec<BuilderItem>>,
     pub crafting_recipes: RwSignal<HashMap<u16, WynnCraftingRecipe>>,
     pub crafting_ingredients: RwSignal<HashMap<u16, WynnCraftingIngredient>>,
+    pub builder_tomes: RwSignal<Vec<WynnBuilderTome>>,
+    pub builder_aspects: RwSignal<Vec<WynnBuilderAspect>>,
+    pub atree_nodes: RwSignal<Vec<WynnAbilityTreeNode>>,
+    pub builder_sets: RwSignal<Vec<WynnItemSet>>,
+    pub builder_majids: RwSignal<Vec<WynnMajorId>>,
     pub wb_id_to_name: RwSignal<HashMap<u16, String>>,
     pub wb_name_to_id: RwSignal<HashMap<String, u16>>,
     pub loading: RwSignal<bool>,
@@ -79,6 +91,7 @@ pub fn BuilderPage() -> impl IntoView {
         equipment: std::array::from_fn(|_| RwSignal::new(EquipmentEntry::Empty)),
         powders: std::array::from_fn(|_| RwSignal::new(Vec::new())),
         skill_points: std::array::from_fn(|_| RwSignal::new(0)),
+        guild_tome_skill_points: std::array::from_fn(|_| RwSignal::new(0)),
         tomes: std::array::from_fn(|_| RwSignal::new(None)),
         aspects: std::array::from_fn(|_| RwSignal::new(None)),
         ability_tree_text: RwSignal::new(String::new()),
@@ -93,6 +106,11 @@ pub fn BuilderPage() -> impl IntoView {
         item_list: RwSignal::new(Vec::new()),
         crafting_recipes: RwSignal::new(HashMap::new()),
         crafting_ingredients: RwSignal::new(HashMap::new()),
+        builder_tomes: RwSignal::new(Vec::new()),
+        builder_aspects: RwSignal::new(Vec::new()),
+        atree_nodes: RwSignal::new(Vec::new()),
+        builder_sets: RwSignal::new(Vec::new()),
+        builder_majids: RwSignal::new(Vec::new()),
         wb_id_to_name: RwSignal::new(HashMap::new()),
         wb_name_to_id: RwSignal::new(HashMap::new()),
         loading: RwSignal::new(true),
@@ -107,6 +125,11 @@ pub fn BuilderPage() -> impl IntoView {
             let items_result = fetch_all_items().await;
             let recipes_result = fetch_crafting_recipes().await;
             let ingredients_result = fetch_crafting_ingredients().await;
+            let tomes_result = fetch_builder_tomes().await;
+            let builder_aspects_result = fetch_builder_aspects().await;
+            let atree_result = fetch_builder_atree().await;
+            let sets_result = fetch_builder_sets().await;
+            let majids_result = fetch_builder_majids().await;
             let wb_result = fetch_wynnbuilder_ids().await;
 
             match items_result {
@@ -150,6 +173,41 @@ pub fn BuilderPage() -> impl IntoView {
                     web_sys::console::error_1(
                         &format!("Failed to load crafting ingredients: {e}").into(),
                     );
+                }
+            }
+
+            match tomes_result {
+                Ok(tomes) => state.builder_tomes.set(tomes),
+                Err(e) => {
+                    web_sys::console::error_1(&format!("Failed to load builder tomes: {e}").into());
+                }
+            }
+            match builder_aspects_result {
+                Ok(aspects) => state.builder_aspects.set(aspects),
+                Err(e) => {
+                    web_sys::console::error_1(
+                        &format!("Failed to load builder aspects: {e}").into(),
+                    );
+                }
+            }
+            match atree_result {
+                Ok(nodes) => state.atree_nodes.set(nodes),
+                Err(e) => {
+                    web_sys::console::error_1(
+                        &format!("Failed to load ability tree data: {e}").into(),
+                    );
+                }
+            }
+            match sets_result {
+                Ok(sets) => state.builder_sets.set(sets),
+                Err(e) => {
+                    web_sys::console::error_1(&format!("Failed to load set data: {e}").into());
+                }
+            }
+            match majids_result {
+                Ok(majids) => state.builder_majids.set(majids),
+                Err(e) => {
+                    web_sys::console::error_1(&format!("Failed to load major-id data: {e}").into());
                 }
             }
 
@@ -349,6 +407,7 @@ fn collect_build_definition(state: &BuildState) -> BuildDefinition {
         equipment: std::array::from_fn(|i| state.equipment[i].get()),
         powders: std::array::from_fn(|i| state.powders[i].get()),
         skill_points: std::array::from_fn(|i| state.skill_points[i].get()),
+        guild_tome_skill_points: std::array::from_fn(|i| state.guild_tome_skill_points[i].get()),
         ability_tree: parse_ability_tree(&state.ability_tree_text.get()),
         tomes: std::array::from_fn(|i| state.tomes[i].get()),
         aspects: std::array::from_fn(|i| state.aspects[i].get()),

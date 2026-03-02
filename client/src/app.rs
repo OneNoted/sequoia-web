@@ -9,6 +9,7 @@ use crate::api::auth::get_current_user;
 use crate::api::types::GuildData;
 use crate::api::wynncraft::{fetch_guild, fetch_guild_raid_completions, fetch_players};
 use crate::components::builder::BuilderPage;
+use crate::components::compare::ComparePage;
 use crate::components::crafter::CrafterPage;
 use crate::components::home::HomePage;
 use crate::components::items::ItemsPage;
@@ -81,6 +82,7 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("/items") view=ItemsPage />
                     <Route path=path!("/builder") view=BuilderPage />
                     <Route path=path!("/crafter") view=CrafterPage />
+                    <Route path=path!("/compare") view=ComparePage />
                 </Routes>
             </main>
         </Router>

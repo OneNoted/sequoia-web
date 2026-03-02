@@ -8,6 +8,22 @@ use super::BuildState;
 pub fn AspectPanel() -> impl IntoView {
     let state = expect_context::<BuildState>();
 
+    let class_name = move || state.class.get().label().to_string();
+
+    let class_aspect_names = move || {
+        let class_name = class_name();
+        let mut names: Vec<String> = state
+            .builder_aspects
+            .get()
+            .into_iter()
+            .filter(|aspect| aspect.class_name.eq_ignore_ascii_case(&class_name))
+            .map(|aspect| aspect.name)
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    };
+
     view! {
         <div>
             <div class="flex items-center gap-2 mb-3">
@@ -15,6 +31,12 @@ pub fn AspectPanel() -> impl IntoView {
                 <div class="h-px flex-1 bg-border-subtle/50"></div>
                 <span class="text-[0.55rem] font-mono text-text-dim">{move || state.class.get().label()}</span>
             </div>
+
+            <datalist id="builder-aspect-suggestions">
+                {move || class_aspect_names().into_iter().map(|name| view! {
+                    <option value=name />
+                }).collect::<Vec<_>>()}
+            </datalist>
 
             <div class="space-y-2">
                 {(0..5).map(|i| {
@@ -25,6 +47,7 @@ pub fn AspectPanel() -> impl IntoView {
 
                             <input
                                 type="text"
+                                list="builder-aspect-suggestions"
                                 placeholder="No Aspect"
                                 class="flex-1 bg-surface border border-border-subtle rounded px-2 py-1.5 text-[0.65rem] text-text-primary placeholder:text-text-dim focus-ring"
                                 prop:value=move || sig.get().map(|a| a.name).unwrap_or_default()
@@ -33,13 +56,24 @@ pub fn AspectPanel() -> impl IntoView {
                                     let trimmed = next_name.trim();
                                     if trimmed.is_empty() {
                                         sig.set(None);
-                                    } else {
-                                        let prev_tier = sig.get().map(|a| a.tier).unwrap_or(1).max(1);
-                                        sig.set(Some(AspectEntry {
-                                            name: trimmed.to_string(),
-                                            tier: prev_tier,
-                                        }));
+                                        return;
                                     }
+
+                                    // Enforce uniqueness across all five aspect slots.
+                                    let is_duplicate = state
+                                        .aspects
+                                        .iter()
+                                        .enumerate()
+                                        .any(|(idx, other)| idx != i && other.get().is_some_and(|a| a.name.eq_ignore_ascii_case(trimmed)));
+                                    if is_duplicate {
+                                        return;
+                                    }
+
+                                    let prev_tier = sig.get().map(|a| a.tier).unwrap_or(1).max(1);
+                                    sig.set(Some(AspectEntry {
+                                        name: trimmed.to_string(),
+                                        tier: prev_tier,
+                                    }));
                                 }
                             />
 
