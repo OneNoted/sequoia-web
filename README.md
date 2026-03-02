@@ -13,7 +13,7 @@ Sequoia Web is a Rust workspace with a WASM frontend, an Axum backend, and a Dis
 ## Development
 
 1. Copy `.env.example` to `.env`.
-2. Set at least `INTERNAL_BOT_TOKEN` in `.env` for local runs.
+2. Fill `.env` as needed for your setup (`dev.sh` will provide local-safe fallbacks for required dev-only secrets).
 3. Start the stack:
 
 ```bash

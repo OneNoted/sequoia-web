@@ -13,6 +13,7 @@ CLIENT_PORT="${CLIENT_PORT:-5000}"
 SERVER_WATCH_PID=""
 TRUNK_PID=""
 DEV_SESSION_SECRET="dev-secret-change-in-production-needs-to-be-long-enough-for-local-testing-1234"
+DEV_INTERNAL_BOT_TOKEN="dev-internal-bot-token-local-only-change-in-production"
 
 kill_port_listener() {
   local port="$1"
@@ -71,9 +72,8 @@ if [[ -z "${SESSION_SECRET:-}" || ${#SESSION_SECRET} -lt 64 ]]; then
 fi
 
 if [[ -z "${INTERNAL_BOT_TOKEN:-}" ]]; then
-  echo "INTERNAL_BOT_TOKEN is required."
-  echo "Set it in .env (loaded automatically) or export it before running dev.sh."
-  exit 1
+  echo "INTERNAL_BOT_TOKEN is missing; using local dev fallback."
+  export INTERNAL_BOT_TOKEN="$DEV_INTERNAL_BOT_TOKEN"
 fi
 
 echo "Starting Postgres..."
