@@ -90,7 +90,7 @@ fn now_unix() -> i64 {
 /// Fetch all items for the builder, using localStorage cache.
 pub async fn fetch_all_items() -> Result<Vec<WynnItemSummary>, String> {
     if let Ok(cached) = LocalStorage::get::<CachedItems>(ITEMS_CACHE_KEY) {
-        if now_unix() - cached.timestamp < ITEMS_TTL_SECS {
+        if now_unix() - cached.timestamp < ITEMS_TTL_SECS && !cached.items.is_empty() {
             return Ok(cached.items);
         }
     }
@@ -110,14 +110,16 @@ pub async fn fetch_all_items() -> Result<Vec<WynnItemSummary>, String> {
         timestamp: now_unix(),
         items: items.clone(),
     };
-    let _ = LocalStorage::set(ITEMS_CACHE_KEY, &cached);
+    if !items.is_empty() {
+        let _ = LocalStorage::set(ITEMS_CACHE_KEY, &cached);
+    }
 
     Ok(items)
 }
 
 pub async fn fetch_builder_wb_map() -> Result<Vec<WynnWbItemMapEntry>, String> {
     if let Ok(cached) = LocalStorage::get::<CachedWbMap>(WB_MAP_CACHE_KEY) {
-        if now_unix() - cached.timestamp < WB_DATA_TTL_SECS {
+        if now_unix() - cached.timestamp < WB_DATA_TTL_SECS && !cached.records.is_empty() {
             return Ok(cached.records);
         }
     }
@@ -138,7 +140,9 @@ pub async fn fetch_builder_wb_map() -> Result<Vec<WynnWbItemMapEntry>, String> {
         timestamp: now_unix(),
         records: records.clone(),
     };
-    let _ = LocalStorage::set(WB_MAP_CACHE_KEY, &cached);
+    if !records.is_empty() {
+        let _ = LocalStorage::set(WB_MAP_CACHE_KEY, &cached);
+    }
 
     Ok(records)
 }
@@ -147,7 +151,7 @@ pub async fn fetch_builder_wb_map() -> Result<Vec<WynnWbItemMapEntry>, String> {
 pub async fn fetch_wynnbuilder_ids() -> Result<(HashMap<u16, String>, HashMap<String, u16>), String>
 {
     if let Ok(cached) = LocalStorage::get::<CachedWbIds>(WB_IDS_CACHE_KEY) {
-        if now_unix() - cached.timestamp < WB_DATA_TTL_SECS {
+        if now_unix() - cached.timestamp < WB_DATA_TTL_SECS && !cached.id_to_name.is_empty() {
             return Ok((cached.id_to_name, cached.name_to_id));
         }
     }
@@ -177,14 +181,16 @@ pub async fn fetch_wynnbuilder_ids() -> Result<(HashMap<u16, String>, HashMap<St
         id_to_name: id_to_name.clone(),
         name_to_id: name_to_id.clone(),
     };
-    let _ = LocalStorage::set(WB_IDS_CACHE_KEY, &cached);
+    if !id_to_name.is_empty() {
+        let _ = LocalStorage::set(WB_IDS_CACHE_KEY, &cached);
+    }
 
     Ok((id_to_name, name_to_id))
 }
 
 pub async fn fetch_crafting_recipes() -> Result<Vec<WynnCraftingRecipe>, String> {
     if let Ok(cached) = LocalStorage::get::<CachedCraftRecipes>(CRAFT_RECIPES_CACHE_KEY) {
-        if now_unix() - cached.timestamp < WB_DATA_TTL_SECS {
+        if now_unix() - cached.timestamp < WB_DATA_TTL_SECS && !cached.recipes.is_empty() {
             return Ok(cached.recipes);
         }
     }
@@ -205,14 +211,16 @@ pub async fn fetch_crafting_recipes() -> Result<Vec<WynnCraftingRecipe>, String>
         timestamp: now_unix(),
         recipes: recipes.clone(),
     };
-    let _ = LocalStorage::set(CRAFT_RECIPES_CACHE_KEY, &cached);
+    if !recipes.is_empty() {
+        let _ = LocalStorage::set(CRAFT_RECIPES_CACHE_KEY, &cached);
+    }
 
     Ok(recipes)
 }
 
 pub async fn fetch_crafting_ingredients() -> Result<Vec<WynnCraftingIngredient>, String> {
     if let Ok(cached) = LocalStorage::get::<CachedCraftIngredients>(CRAFT_INGREDIENTS_CACHE_KEY) {
-        if now_unix() - cached.timestamp < WB_DATA_TTL_SECS {
+        if now_unix() - cached.timestamp < WB_DATA_TTL_SECS && !cached.ingredients.is_empty() {
             return Ok(cached.ingredients);
         }
     }
@@ -233,14 +241,16 @@ pub async fn fetch_crafting_ingredients() -> Result<Vec<WynnCraftingIngredient>,
         timestamp: now_unix(),
         ingredients: ingredients.clone(),
     };
-    let _ = LocalStorage::set(CRAFT_INGREDIENTS_CACHE_KEY, &cached);
+    if !ingredients.is_empty() {
+        let _ = LocalStorage::set(CRAFT_INGREDIENTS_CACHE_KEY, &cached);
+    }
 
     Ok(ingredients)
 }
 
 pub async fn fetch_builder_tomes() -> Result<Vec<WynnBuilderTome>, String> {
     if let Ok(cached) = LocalStorage::get::<CachedTomes>(TOMES_CACHE_KEY) {
-        if now_unix() - cached.timestamp < WB_DATA_TTL_SECS {
+        if now_unix() - cached.timestamp < WB_DATA_TTL_SECS && !cached.tomes.is_empty() {
             return Ok(cached.tomes);
         }
     }
@@ -258,14 +268,16 @@ pub async fn fetch_builder_tomes() -> Result<Vec<WynnBuilderTome>, String> {
         timestamp: now_unix(),
         tomes: tomes.clone(),
     };
-    let _ = LocalStorage::set(TOMES_CACHE_KEY, &cached);
+    if !tomes.is_empty() {
+        let _ = LocalStorage::set(TOMES_CACHE_KEY, &cached);
+    }
 
     Ok(tomes)
 }
 
 pub async fn fetch_builder_aspects() -> Result<Vec<WynnBuilderAspect>, String> {
     if let Ok(cached) = LocalStorage::get::<CachedAspects>(ASPECTS_CACHE_KEY) {
-        if now_unix() - cached.timestamp < WB_DATA_TTL_SECS {
+        if now_unix() - cached.timestamp < WB_DATA_TTL_SECS && !cached.aspects.is_empty() {
             return Ok(cached.aspects);
         }
     }
@@ -286,14 +298,16 @@ pub async fn fetch_builder_aspects() -> Result<Vec<WynnBuilderAspect>, String> {
         timestamp: now_unix(),
         aspects: aspects.clone(),
     };
-    let _ = LocalStorage::set(ASPECTS_CACHE_KEY, &cached);
+    if !aspects.is_empty() {
+        let _ = LocalStorage::set(ASPECTS_CACHE_KEY, &cached);
+    }
 
     Ok(aspects)
 }
 
 pub async fn fetch_builder_atree() -> Result<Vec<WynnAbilityTreeNode>, String> {
     if let Ok(cached) = LocalStorage::get::<CachedAtree>(ATREE_CACHE_KEY) {
-        if now_unix() - cached.timestamp < WB_DATA_TTL_SECS {
+        if now_unix() - cached.timestamp < WB_DATA_TTL_SECS && !cached.nodes.is_empty() {
             return Ok(cached.nodes);
         }
     }
@@ -314,7 +328,9 @@ pub async fn fetch_builder_atree() -> Result<Vec<WynnAbilityTreeNode>, String> {
         timestamp: now_unix(),
         nodes: nodes.clone(),
     };
-    let _ = LocalStorage::set(ATREE_CACHE_KEY, &cached);
+    if !nodes.is_empty() {
+        let _ = LocalStorage::set(ATREE_CACHE_KEY, &cached);
+    }
 
     Ok(nodes)
 }
@@ -346,7 +362,7 @@ pub async fn fetch_builder_sets() -> Result<Vec<WynnItemSet>, String> {
 
 pub async fn fetch_builder_majids() -> Result<Vec<WynnMajorId>, String> {
     if let Ok(cached) = LocalStorage::get::<CachedMajIds>(MAJIDS_CACHE_KEY) {
-        if now_unix() - cached.timestamp < WB_DATA_TTL_SECS {
+        if now_unix() - cached.timestamp < WB_DATA_TTL_SECS && !cached.majids.is_empty() {
             return Ok(cached.majids);
         }
     }
@@ -364,7 +380,9 @@ pub async fn fetch_builder_majids() -> Result<Vec<WynnMajorId>, String> {
         timestamp: now_unix(),
         majids: majids.clone(),
     };
-    let _ = LocalStorage::set(MAJIDS_CACHE_KEY, &cached);
+    if !majids.is_empty() {
+        let _ = LocalStorage::set(MAJIDS_CACHE_KEY, &cached);
+    }
 
     Ok(majids)
 }

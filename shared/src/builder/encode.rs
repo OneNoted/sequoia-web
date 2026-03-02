@@ -1037,4 +1037,28 @@ mod tests {
         let def = decode_build(hash, &id_to_name).unwrap();
         assert!(matches!(def.equipment[1], EquipmentEntry::Normal { .. }));
     }
+
+    #[test]
+    fn test_v23_decode_crafted_slot_from_wynnbuilder_hash() {
+        // Regression vector reported by users: crafted chestplate in v23 hash.
+        let hash = "CN0Q07z8GqGqGqGqGDntuCH2sL7h9NdGDZwpu3gmG15kmWkcHkyluz3pZQR0";
+
+        // Minimal id map; crafted decoding is independent from item name resolution.
+        let id_to_name = HashMap::new();
+        let def = decode_build(hash, &id_to_name).unwrap();
+
+        match &def.equipment[2] {
+            EquipmentEntry::Crafted {
+                source,
+                display_name,
+            } => {
+                assert_eq!(source.ingredient_ids, [418, 418, 418, 418, 618, 446]);
+                assert_eq!(source.recipe_id, 615);
+                assert_eq!(source.material_tiers, [3, 3]);
+                assert_eq!(source.attack_speed_index, 0);
+                assert!(display_name.is_none());
+            }
+            other => panic!("expected crafted chestplate slot, got {other:?}"),
+        }
+    }
 }
