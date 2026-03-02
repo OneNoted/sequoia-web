@@ -1,0 +1,11 @@
+pub mod chibi_parade;
+pub mod footer;
+pub mod exhibition;
+pub mod hero;
+pub mod home;
+pub mod members;
+pub mod nav;
+pub mod recruitment;
+pub mod services;
+pub mod stats;
+pub mod ui;

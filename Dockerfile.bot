@@ -1,0 +1,22 @@
+# ---- Stage 1: Build Discord bot ----
+FROM rust:1.88 AS bot-build
+WORKDIR /build
+
+COPY bot/ bot/
+COPY shared/ shared/
+
+ENV CARGO_TARGET_DIR=/build/target
+RUN cargo build --release --manifest-path bot/Cargo.toml --bin sequoia-discord-bot
+
+# ---- Stage 2: Runtime ----
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN groupadd -r sequoia && useradd -r -g sequoia -s /bin/false sequoia
+
+COPY --from=bot-build /build/target/release/sequoia-discord-bot /usr/local/bin/
+
+USER sequoia
+CMD ["sequoia-discord-bot"]

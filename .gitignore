@@ -1,0 +1,24 @@
+# Build artifacts
+/dist
+/target
+/server/target
+/bot/target
+
+# Environment and local secrets
+.env
+.env.*
+!.env.example
+!.env.coolify.example
+
+# Local tool caches
+/.trunk/
+
+# Editor/OS noise
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Logs
+*.log

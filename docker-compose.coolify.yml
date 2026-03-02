@@ -1,0 +1,91 @@
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      sequoia-web-db:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: production
+      DATABASE_URL: postgres://${WEB_DB_USER:-sequoia}:${WEB_DB_PASSWORD:-sequoia}@sequoia-web-db:5432/${WEB_DB_NAME:-sequoia_web}
+      GUILD_POLL_INTERVAL_SECS: ${GUILD_POLL_INTERVAL_SECS:-900}
+      PLAYER_FULL_SWEEP_INTERVAL_SECS: ${PLAYER_FULL_SWEEP_INTERVAL_SECS:-3600}
+      SCRAPE_TIMEZONE: ${SCRAPE_TIMEZONE:-Europe/Stockholm}
+      PLAYER_SUCCESSES_PER_MINUTE: ${PLAYER_SUCCESSES_PER_MINUTE:-30}
+      PLAYER_ATTEMPTS_PER_MINUTE: ${PLAYER_ATTEMPTS_PER_MINUTE:-45}
+      PLAYER_MAX_CONCURRENCY: ${PLAYER_MAX_CONCURRENCY:-8}
+      PLAYER_MAX_RETRIES: ${PLAYER_MAX_RETRIES:-2}
+      RETENTION_DAYS: ${RETENTION_DAYS:-90}
+      RETENTION_HOUR_LOCAL: ${RETENTION_HOUR_LOCAL:-0}
+      RETENTION_MINUTE_LOCAL: ${RETENTION_MINUTE_LOCAL:-5}
+      PORT: 3000
+      CLIENT_DIST_DIR: /app/dist
+      FRONTEND_URL: ${FRONTEND_URL}
+      RUST_LOG: ${WEB_RUST_LOG:-sequoia_home_server=info}
+    restart: unless-stopped
+    expose:
+      - "3000"
+
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile.bot
+    depends_on:
+      app-db:
+        condition: service_healthy
+    environment:
+      DISCORD_BOT_TOKEN: ${DISCORD_BOT_TOKEN}
+      BOT_DATABASE_URL: postgres://${APP_DB_USER:-sequoia}:${APP_DB_PASSWORD:-sequoia}@app-db:5432/${APP_DB_NAME:-sequoia_app}
+      DISCORD_SOURCE_GUILD_ID: ${DISCORD_SOURCE_GUILD_ID}
+      DISCORD_RECRUIT_ROLE_ID: ${DISCORD_RECRUIT_ROLE_ID}
+      DISCORD_PROMOTED_ROLE_IDS: ${DISCORD_PROMOTED_ROLE_IDS}
+      DISCORD_WARNING_CHANNEL_ID: ${DISCORD_WARNING_CHANNEL_ID}
+      DISCORD_ESCALATION_CHANNEL_ID: ${DISCORD_ESCALATION_CHANNEL_ID}
+      RECRUIT_SCAN_INTERVAL_SECS: ${RECRUIT_SCAN_INTERVAL_SECS:-3600}
+      RECRUIT_FULL_SYNC_INTERVAL_SECS: ${RECRUIT_FULL_SYNC_INTERVAL_SECS:-900}
+      BOT_ENABLE_LEGACY_COMMANDS: "false"
+      RUST_LOG: ${BOT_RUST_LOG:-sequoia_discord_bot=info,serenity=info}
+    restart: unless-stopped
+
+  sequoia-web-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${WEB_DB_USER:-sequoia}
+      POSTGRES_PASSWORD: ${WEB_DB_PASSWORD:-sequoia}
+      POSTGRES_DB: ${WEB_DB_NAME:-sequoia_web}
+    volumes:
+      - sequoia_web_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${WEB_DB_USER:-sequoia} -d ${WEB_DB_NAME:-sequoia_web}",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  app-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${APP_DB_USER:-sequoia}
+      POSTGRES_PASSWORD: ${APP_DB_PASSWORD:-sequoia}
+      POSTGRES_DB: ${APP_DB_NAME:-sequoia_app}
+    volumes:
+      - app_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${APP_DB_USER:-sequoia} -d ${APP_DB_NAME:-sequoia_app}",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  sequoia_web_db_data:
+  app_db_data:

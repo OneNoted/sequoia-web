@@ -1,0 +1,121 @@
+use leptos::prelude::*;
+use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
+
+use crate::app::LightboxIndex;
+
+pub struct GalleryImage {
+    pub src: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+}
+
+/// Full-screen lightbox overlay.
+#[component]
+pub fn Lightbox(images: &'static [GalleryImage]) -> impl IntoView {
+    let LightboxIndex(index_signal) = expect_context::<LightboxIndex>();
+
+    let close = move |_| index_signal.set(None);
+
+    let prev = move |_| {
+        index_signal.update(|idx| {
+            if let Some(i) = idx {
+                *i = if *i == 0 { images.len() - 1 } else { *i - 1 };
+            }
+        });
+    };
+
+    let next = move |_| {
+        index_signal.update(|idx| {
+            if let Some(i) = idx {
+                *i = (*i + 1) % images.len();
+            }
+        });
+    };
+
+    // Keyboard navigation
+    Effect::new(move |_| {
+        let Some(_) = index_signal.get() else { return };
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+
+        let index_sig = index_signal;
+        let img_len = images.len();
+        let handler = Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(
+            move |e: web_sys::KeyboardEvent| match e.key().as_str() {
+                "Escape" => index_sig.set(None),
+                "ArrowLeft" => index_sig.update(|idx| {
+                    if let Some(i) = idx {
+                        *i = if *i == 0 { img_len - 1 } else { *i - 1 };
+                    }
+                }),
+                "ArrowRight" => index_sig.update(|idx| {
+                    if let Some(i) = idx {
+                        *i = (*i + 1) % img_len;
+                    }
+                }),
+                _ => {}
+            },
+        );
+
+        let _ =
+            window.add_event_listener_with_callback("keydown", handler.as_ref().unchecked_ref());
+        handler.forget();
+    });
+
+    view! {
+        <Show when=move || index_signal.get().is_some()>
+            <div class="lightbox-overlay" on:click=close>
+                <button
+                    class="lightbox-nav left-4"
+                    on:click=move |e| { e.stop_propagation(); prev(e); }
+                    aria-label="Previous image"
+                >
+                    <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                        <path d="M12 4L6 10L12 16" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                    </svg>
+                </button>
+
+                <div class="text-center" on:click=move |e| e.stop_propagation()>
+                    {move || {
+                        index_signal.get().map(|i| {
+                            let img = &images[i];
+                            view! {
+                                <img
+                                    src=img.src
+                                    alt=img.title
+                                    class="lightbox-image"
+                                />
+                                <div class="mt-4 px-4">
+                                    <h3 class="font-display text-gold text-sm tracking-wide uppercase">{img.title}</h3>
+                                    <p class="text-text-secondary text-sm mt-1">{img.description}</p>
+                                </div>
+                            }
+                        })
+                    }}
+                </div>
+
+                <button
+                    class="lightbox-nav right-4"
+                    on:click=move |e| { e.stop_propagation(); next(e); }
+                    aria-label="Next image"
+                >
+                    <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                        <path d="M8 4L14 10L8 16" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                    </svg>
+                </button>
+
+                <button
+                    class="absolute top-4 right-4 w-10 h-10 flex items-center justify-center rounded-full bg-surface/80 border border-border-subtle text-text-primary hover:border-gold/30 transition-colors"
+                    on:click=close
+                    aria-label="Close lightbox"
+                >
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                        <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                    </svg>
+                </button>
+            </div>
+        </Show>
+    }
+}
