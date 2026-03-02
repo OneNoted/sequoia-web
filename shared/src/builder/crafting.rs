@@ -494,6 +494,11 @@ impl BitCursor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::items::{
+        CraftMaterial, CraftRange, WynnCraftingIngredient, WynnCraftingIngredientConsumableIds,
+        WynnCraftingIngredientItemIds, WynnCraftingIngredientMods, WynnCraftingRecipe,
+    };
+    use std::collections::HashMap;
 
     #[test]
     fn crafted_hash_roundtrip() {
@@ -529,5 +534,96 @@ mod tests {
         assert_eq!(CraftAttackSpeed::from_index(1), CraftAttackSpeed::Normal);
         assert_eq!(CraftAttackSpeed::from_index(2), CraftAttackSpeed::Fast);
         assert_eq!(CraftAttackSpeed::from_index(9), CraftAttackSpeed::Normal);
+    }
+
+    #[test]
+    fn reconstruct_known_wynnbuilder_crafted_chestplate_vector() {
+        // Derived from reported WB hash:
+        // CN0Q07z8GqGqGqGqGDntuCH2sL7h9NdGDZwpu3gmG15kmWkcHkyluz3pZQR0
+        let source = CraftedSourceData {
+            ingredient_ids: [418, 418, 418, 418, 618, 446],
+            recipe_id: 615,
+            material_tiers: [3, 3],
+            attack_speed_index: 0,
+        };
+
+        let recipe = WynnCraftingRecipe {
+            id: 615,
+            name: "Chestplate-103-105".to_string(),
+            recipe_type: "CHESTPLATE".to_string(),
+            skill: "ARMOURING".to_string(),
+            materials: vec![
+                CraftMaterial {
+                    item: "Refined Dernic Ingot".to_string(),
+                    amount: 12,
+                },
+                CraftMaterial {
+                    item: "Refined Dernic Paper".to_string(),
+                    amount: 6,
+                },
+            ],
+            health_or_damage: CraftRange {
+                minimum: 2475,
+                maximum: 2513,
+            },
+            durability: CraftRange {
+                minimum: 525,
+                maximum: 527,
+            },
+            duration: None,
+            basic_duration: None,
+            level: CraftRange {
+                minimum: 103,
+                maximum: 105,
+            },
+        };
+
+        let mut recipes = HashMap::new();
+        recipes.insert(recipe.id, recipe);
+
+        let make_ing = |id: u16, name: &str| WynnCraftingIngredient {
+            id,
+            name: name.to_string(),
+            display_name: name.to_string(),
+            level: 100,
+            skills: vec!["ARMOURING".to_string()],
+            tier: 3,
+            ids: HashMap::new(),
+            item_ids: WynnCraftingIngredientItemIds {
+                dura: 0,
+                str_req: 0,
+                dex_req: 0,
+                int_req: 0,
+                def_req: 0,
+                agi_req: 0,
+            },
+            consumable_ids: WynnCraftingIngredientConsumableIds {
+                dura: 0,
+                charges: 0,
+            },
+            pos_mods: WynnCraftingIngredientMods {
+                left: 0,
+                right: 0,
+                above: 0,
+                under: 0,
+                touching: 0,
+                not_touching: 0,
+            },
+        };
+
+        let mut ingredients = HashMap::new();
+        ingredients.insert(418, make_ing(418, "Enhanced Behaviour Microchip"));
+        ingredients.insert(618, make_ing(618, "Mega Fern"));
+        ingredients.insert(446, make_ing(446, "Hellish Cinders"));
+
+        let rebuilt = reconstruct_crafted_item(&source, &recipes, &ingredients, None);
+        assert!(
+            rebuilt.is_some(),
+            "crafted reconstruction unexpectedly failed"
+        );
+        let item = rebuilt.unwrap();
+        assert_eq!(item.item_type, "armour");
+        assert_eq!(item.sub_type.as_deref(), Some("chestplate"));
+        assert_eq!(item.level, 105);
     }
 }

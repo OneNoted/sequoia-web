@@ -434,3 +434,131 @@ fn id_is_reversed(key: &str) -> bool {
             | "rawSpellCost"
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builder::crafting::{crafted_entry_key, reconstruct_crafted_item};
+    use crate::builder::encode::decode_build;
+    use crate::items::{
+        CraftMaterial, CraftRange, WynnCraftingIngredient, WynnCraftingIngredientConsumableIds,
+        WynnCraftingIngredientItemIds, WynnCraftingIngredientMods, WynnCraftingRecipe,
+    };
+
+    fn sample_recipe_615() -> WynnCraftingRecipe {
+        WynnCraftingRecipe {
+            id: 615,
+            name: "Chestplate-103-105".to_string(),
+            recipe_type: "CHESTPLATE".to_string(),
+            skill: "ARMOURING".to_string(),
+            materials: vec![
+                CraftMaterial {
+                    item: "Refined Dernic Ingot".to_string(),
+                    amount: 12,
+                },
+                CraftMaterial {
+                    item: "Refined Dernic Paper".to_string(),
+                    amount: 6,
+                },
+            ],
+            health_or_damage: CraftRange {
+                minimum: 2475,
+                maximum: 2513,
+            },
+            durability: CraftRange {
+                minimum: 525,
+                maximum: 527,
+            },
+            duration: None,
+            basic_duration: None,
+            level: CraftRange {
+                minimum: 103,
+                maximum: 105,
+            },
+        }
+    }
+
+    fn sample_ingredient(id: u16, name: &str) -> WynnCraftingIngredient {
+        WynnCraftingIngredient {
+            id,
+            name: name.to_string(),
+            display_name: name.to_string(),
+            level: 100,
+            skills: vec!["ARMOURING".to_string()],
+            tier: 3,
+            ids: HashMap::new(),
+            item_ids: WynnCraftingIngredientItemIds {
+                dura: 0,
+                str_req: 0,
+                dex_req: 0,
+                int_req: 0,
+                def_req: 0,
+                agi_req: 0,
+            },
+            consumable_ids: WynnCraftingIngredientConsumableIds {
+                dura: 0,
+                charges: 0,
+            },
+            pos_mods: WynnCraftingIngredientMods {
+                left: 0,
+                right: 0,
+                above: 0,
+                under: 0,
+                touching: 0,
+                not_touching: 0,
+            },
+        }
+    }
+
+    #[test]
+    fn crafted_vector_has_no_unresolved_warning_when_data_is_available() {
+        let hash = "CN0Q07z8GqGqGqGqGDntuCH2sL7h9NdGDZwpu3gmG15kmWkcHkyluz3pZQR0";
+        let def = decode_build(hash, &HashMap::new()).expect("failed to decode regression hash");
+        let chestplate_idx = EquipmentSlot::Chestplate.index();
+
+        let source = match &def.equipment[chestplate_idx] {
+            EquipmentEntry::Crafted { source, .. } => source,
+            other => panic!("expected crafted chestplate slot, got {other:?}"),
+        };
+
+        let mut recipes = HashMap::new();
+        recipes.insert(615, sample_recipe_615());
+
+        let mut ingredients = HashMap::new();
+        ingredients.insert(418, sample_ingredient(418, "Enhanced Behaviour Microchip"));
+        ingredients.insert(618, sample_ingredient(618, "Mega Fern"));
+        ingredients.insert(446, sample_ingredient(446, "Hellish Cinders"));
+
+        let crafted_item = reconstruct_crafted_item(source, &recipes, &ingredients, None)
+            .expect("crafted reconstruction should succeed with available datasets");
+        let key = crafted_entry_key(source);
+        let mut item_db = HashMap::new();
+        item_db.insert(key, crafted_item);
+
+        let stats = calculate_build(&def, &item_db, BuffToggles::default());
+        assert!(
+            !stats
+                .warnings
+                .iter()
+                .any(|w| w.contains("crafted source present but unresolved")),
+            "unexpected warnings: {:?}",
+            stats.warnings
+        );
+    }
+
+    #[test]
+    fn crafted_vector_emits_unresolved_warning_when_dataset_is_missing() {
+        let hash = "CN0Q07z8GqGqGqGqGDntuCH2sL7h9NdGDZwpu3gmG15kmWkcHkyluz3pZQR0";
+        let def = decode_build(hash, &HashMap::new()).expect("failed to decode regression hash");
+        let item_db: HashMap<String, BuilderItem> = HashMap::new();
+        let stats = calculate_build(&def, &item_db, BuffToggles::default());
+        assert!(
+            stats
+                .warnings
+                .iter()
+                .any(|w| w.contains("crafted source present but unresolved")),
+            "expected unresolved crafted warning, got {:?}",
+            stats.warnings
+        );
+    }
+}

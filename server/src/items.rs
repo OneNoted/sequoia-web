@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use serde::Deserialize;
 
 use sequoia_home_shared::items::{
     AspectSearchParams, ItemSearchParams, WynnAbilityTreeNode, WynnAspect, WynnBuilderAspect,
@@ -9,6 +10,60 @@ use sequoia_home_shared::items::{
 };
 
 use crate::state::AppState;
+
+const WB_DATA_VERSION: &str = "2.1.6.0";
+
+#[derive(Deserialize)]
+struct RecipesPayload {
+    recipes: Vec<WynnCraftingRecipe>,
+}
+
+fn wb_data_url(file: &str) -> String {
+    format!("https://wynnbuilder.github.io/data/{WB_DATA_VERSION}/{file}")
+}
+
+async fn fetch_upstream_crafting_recipes() -> Result<Vec<WynnCraftingRecipe>, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get(wb_data_url("recipes.json"))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "recipes upstream request failed with status {}",
+            resp.status()
+        ));
+    }
+    let payload: RecipesPayload = resp.json().await.map_err(|e| e.to_string())?;
+    Ok(payload.recipes)
+}
+
+async fn fetch_upstream_crafting_ingredients() -> Result<Vec<WynnCraftingIngredient>, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get(wb_data_url("ingreds.json"))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "ingredients upstream request failed with status {}",
+            resp.status()
+        ));
+    }
+    resp.json().await.map_err(|e| e.to_string())
+}
+
+fn should_use_upstream_fallback(total_rows: usize, parsed_rows: usize) -> bool {
+    parsed_rows == 0 || parsed_rows < total_rows
+}
 
 #[derive(sqlx::FromRow)]
 struct ItemRow {
@@ -175,12 +230,33 @@ pub async fn get_crafting_recipes(
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
 
-    let mut out = Vec::with_capacity(rows.len());
+    let total_rows = rows.len();
+    let mut out = Vec::with_capacity(total_rows);
+    let mut parse_failures = 0usize;
     for row in rows {
-        if let Ok(recipe) = serde_json::from_value::<WynnCraftingRecipe>(row.data) {
-            out.push(recipe);
+        match serde_json::from_value::<WynnCraftingRecipe>(row.data) {
+            Ok(recipe) => out.push(recipe),
+            Err(e) => {
+                parse_failures += 1;
+                if parse_failures <= 3 {
+                    tracing::warn!("Failed to parse crafting recipe row payload: {e}");
+                }
+            }
         }
     }
+
+    if should_use_upstream_fallback(total_rows, out.len()) {
+        tracing::warn!(
+            "Crafting recipe table is incomplete (rows={total_rows}, parsed={}, failures={parse_failures}); serving upstream fallback data",
+            out.len()
+        );
+        if let Ok(upstream) = fetch_upstream_crafting_recipes().await {
+            if !upstream.is_empty() {
+                return Ok(Json(upstream));
+            }
+        }
+    }
+
     Ok(Json(out))
 }
 
@@ -206,12 +282,33 @@ pub async fn get_crafting_ingredients(
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
 
-    let mut out = Vec::with_capacity(rows.len());
+    let total_rows = rows.len();
+    let mut out = Vec::with_capacity(total_rows);
+    let mut parse_failures = 0usize;
     for row in rows {
-        if let Ok(ing) = serde_json::from_value::<WynnCraftingIngredient>(row.data) {
-            out.push(ing);
+        match serde_json::from_value::<WynnCraftingIngredient>(row.data) {
+            Ok(ing) => out.push(ing),
+            Err(e) => {
+                parse_failures += 1;
+                if parse_failures <= 3 {
+                    tracing::warn!("Failed to parse crafting ingredient row payload: {e}");
+                }
+            }
         }
     }
+
+    if should_use_upstream_fallback(total_rows, out.len()) {
+        tracing::warn!(
+            "Crafting ingredient table is incomplete (rows={total_rows}, parsed={}, failures={parse_failures}); serving upstream fallback data",
+            out.len()
+        );
+        if let Ok(upstream) = fetch_upstream_crafting_ingredients().await {
+            if !upstream.is_empty() {
+                return Ok(Json(upstream));
+            }
+        }
+    }
+
     Ok(Json(out))
 }
 
@@ -451,4 +548,86 @@ pub async fn get_builder_wb_map(
             })
             .collect(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn should_use_upstream_fallback_when_no_rows_parse() {
+        assert!(should_use_upstream_fallback(5, 0));
+    }
+
+    #[test]
+    fn should_use_upstream_fallback_when_some_rows_fail_to_parse() {
+        assert!(should_use_upstream_fallback(5, 4));
+    }
+
+    #[test]
+    fn should_not_use_upstream_fallback_when_all_rows_parse() {
+        assert!(!should_use_upstream_fallback(5, 5));
+    }
+
+    #[test]
+    fn parse_upstream_recipes_payload_shape() {
+        let payload = json!({
+            "recipes": [{
+                "id": 615,
+                "name": "Chestplate-103-105",
+                "type": "CHESTPLATE",
+                "skill": "ARMOURING",
+                "materials": [
+                    {"item": "Refined Dernic Ingot", "amount": 12},
+                    {"item": "Refined Dernic Paper", "amount": 6}
+                ],
+                "healthOrDamage": {"minimum": 2475, "maximum": 2513},
+                "durability": {"minimum": 525, "maximum": 527},
+                "lvl": {"minimum": 103, "maximum": 105}
+            }]
+        });
+
+        let parsed: RecipesPayload = serde_json::from_value(payload).unwrap();
+        assert_eq!(parsed.recipes.len(), 1);
+        assert_eq!(parsed.recipes[0].id, 615);
+        assert_eq!(parsed.recipes[0].recipe_type, "CHESTPLATE");
+    }
+
+    #[test]
+    fn parse_upstream_ingredients_payload_shape() {
+        let payload = json!([{
+            "id": 418,
+            "name": "enhancedBehaviourMicrochip",
+            "displayName": "Enhanced Behaviour Microchip",
+            "lvl": 101,
+            "skills": ["ARMOURING"],
+            "tier": 3,
+            "ids": {},
+            "itemIDs": {
+                "dura": 0,
+                "strReq": 0,
+                "dexReq": 0,
+                "intReq": 0,
+                "defReq": 0,
+                "agiReq": 0
+            },
+            "consumableIDs": {
+                "dura": 0,
+                "charges": 0
+            },
+            "posMods": {
+                "left": 0,
+                "right": 0,
+                "above": 0,
+                "under": 0,
+                "touching": 0,
+                "notTouching": 0
+            }
+        }]);
+
+        let parsed: Vec<WynnCraftingIngredient> = serde_json::from_value(payload).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].id, 418);
+    }
 }
