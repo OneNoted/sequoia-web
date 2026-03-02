@@ -2675,7 +2675,6 @@ dependencies = [
  "sequoia-home-shared",
  "serde",
  "serde_json",
- "serde_urlencoded",
  "toml 0.8.23",
  "wasm-bindgen",
  "wasm-bindgen-futures",

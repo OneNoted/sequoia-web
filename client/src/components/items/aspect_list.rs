@@ -32,9 +32,8 @@ fn icon_to_class(icon: &str) -> Option<&str> {
 }
 
 fn is_simple_icon_filename(icon: &str) -> bool {
-    icon.bytes().all(|b| {
-        b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.'
-    })
+    icon.bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.')
 }
 
 fn is_known_class(class: &str) -> bool {

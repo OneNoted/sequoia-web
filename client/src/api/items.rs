@@ -38,8 +38,7 @@ fn build_items_search_url(params: &ItemSearchParams) -> String {
     if query_params.is_empty() {
         "/api/items".to_string()
     } else {
-        let query = serde_urlencoded::to_string(query_params)
-            .expect("item query parameter serialization should succeed");
+        let query = encode_query_params(&query_params);
         format!("/api/items?{query}")
     }
 }
@@ -86,11 +85,46 @@ fn build_aspects_url(params: &AspectSearchParams) -> String {
     if query_params.is_empty() {
         "/api/aspects".to_string()
     } else {
-        let query = serde_urlencoded::to_string(query_params)
-            .expect("aspect query parameter serialization should succeed");
+        let query = encode_query_params(&query_params);
         format!("/api/aspects?{query}")
     }
 }
+
+fn encode_query_params(params: &[(&str, String)]) -> String {
+    params
+        .iter()
+        .map(|(key, value)| {
+            format!(
+                "{}={}",
+                encode_query_component(key),
+                encode_query_component(value)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn encode_query_component(input: &str) -> String {
+    let mut encoded = String::with_capacity(input.len());
+
+    for byte in input.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                encoded.push(byte as char)
+            }
+            b' ' => encoded.push('+'),
+            _ => {
+                encoded.push('%');
+                encoded.push(char::from(HEX[(byte >> 4) as usize]));
+                encoded.push(char::from(HEX[(byte & 0x0F) as usize]));
+            }
+        }
+    }
+
+    encoded
+}
+
+const HEX: &[u8; 16] = b"0123456789ABCDEF";
 
 #[cfg(test)]
 mod tests {
@@ -161,5 +195,12 @@ mod tests {
             rarity: Some("Fabled".to_string()),
         });
         assert_eq!(only_rarity, "/api/aspects?rarity=Fabled");
+    }
+
+    #[test]
+    fn encode_query_component_encodes_reserved_and_unicode_chars() {
+        assert_eq!(encode_query_component("A&B C"), "A%26B+C");
+        assert_eq!(encode_query_component("wand/spear"), "wand%2Fspear");
+        assert_eq!(encode_query_component("M\u{00F6}bius"), "M%C3%B6bius");
     }
 }
