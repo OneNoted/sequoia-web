@@ -9,10 +9,10 @@ use sequoia_home_shared::items::{
 use serde::{Deserialize, Serialize};
 
 const ITEMS_CACHE_KEY: &str = "sequoia_builder_items_v1";
-const WB_MAP_CACHE_KEY: &str = "sequoia_wb_item_map_v1";
-const WB_IDS_CACHE_KEY: &str = "sequoia_wb_ids_v2";
-const CRAFT_RECIPES_CACHE_KEY: &str = "sequoia_craft_recipes_v1";
-const CRAFT_INGREDIENTS_CACHE_KEY: &str = "sequoia_craft_ingredients_v1";
+const WB_MAP_CACHE_KEY: &str = "sequoia_wb_item_map_v2";
+const WB_IDS_CACHE_KEY: &str = "sequoia_wb_ids_v3";
+const CRAFT_RECIPES_CACHE_KEY: &str = "sequoia_craft_recipes_v2";
+const CRAFT_INGREDIENTS_CACHE_KEY: &str = "sequoia_craft_ingredients_v2";
 const TOMES_CACHE_KEY: &str = "sequoia_builder_tomes_v1";
 const ASPECTS_CACHE_KEY: &str = "sequoia_builder_aspects_v1";
 const ATREE_CACHE_KEY: &str = "sequoia_builder_atree_v1";
