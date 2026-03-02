@@ -16,12 +16,12 @@ pub async fn search_items(params: &ItemSearchParams) -> Result<Vec<WynnItemSumma
 }
 
 fn build_items_search_url(params: &ItemSearchParams) -> String {
-    let mut parts: Vec<String> = Vec::new();
+    let mut query_params: Vec<(&str, String)> = Vec::new();
 
     macro_rules! add_param {
         ($key:expr, $val:expr) => {
             if let Some(ref v) = $val {
-                parts.push(format!("{}={}", $key, v));
+                query_params.push(($key, v.to_string()));
             }
         };
     }
@@ -35,7 +35,13 @@ fn build_items_search_url(params: &ItemSearchParams) -> String {
     add_param!("limit", params.limit);
     add_param!("offset", params.offset);
 
-    format!("/api/items?{}", parts.join("&"))
+    if query_params.is_empty() {
+        "/api/items".to_string()
+    } else {
+        let query = serde_urlencoded::to_string(query_params)
+            .expect("item query parameter serialization should succeed");
+        format!("/api/items?{query}")
+    }
 }
 
 pub async fn fetch_item(name: &str) -> Result<WynnItemSummary, String> {
@@ -68,21 +74,22 @@ pub async fn fetch_aspects(params: &AspectSearchParams) -> Result<Vec<WynnAspect
 }
 
 fn build_aspects_url(params: &AspectSearchParams) -> String {
-    let mut url = String::from("/api/aspects?");
-    let mut first = true;
+    let mut query_params: Vec<(&str, String)> = Vec::new();
 
-    if let Some(ref d) = params.dungeon {
-        url.push_str(&format!("dungeon={d}"));
-        first = false;
+    if let Some(ref dungeon) = params.dungeon {
+        query_params.push(("dungeon", dungeon.clone()));
     }
-    if let Some(ref r) = params.rarity {
-        if !first {
-            url.push('&');
-        }
-        url.push_str(&format!("rarity={r}"));
+    if let Some(ref rarity) = params.rarity {
+        query_params.push(("rarity", rarity.clone()));
     }
 
-    url
+    if query_params.is_empty() {
+        "/api/aspects".to_string()
+    } else {
+        let query = serde_urlencoded::to_string(query_params)
+            .expect("aspect query parameter serialization should succeed");
+        format!("/api/aspects?{query}")
+    }
 }
 
 #[cfg(test)]
@@ -112,7 +119,27 @@ mod tests {
     #[test]
     fn build_items_search_url_handles_empty_query() {
         let url = build_items_search_url(&ItemSearchParams::default());
-        assert_eq!(url, "/api/items?");
+        assert_eq!(url, "/api/items");
+    }
+
+    #[test]
+    fn build_items_search_url_encodes_special_characters() {
+        let params = ItemSearchParams {
+            name: Some("A&B C".to_string()),
+            item_type: Some("weapon".to_string()),
+            sub_type: Some("wand/spear".to_string()),
+            rarity: None,
+            level_min: None,
+            level_max: None,
+            limit: None,
+            offset: None,
+        };
+
+        let url = build_items_search_url(&params);
+        assert_eq!(
+            url,
+            "/api/items?name=A%26B+C&item_type=weapon&sub_type=wand%2Fspear"
+        );
     }
 
     #[test]
