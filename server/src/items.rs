@@ -12,6 +12,8 @@ use sequoia_home_shared::items::{
 use crate::state::AppState;
 
 const WB_DATA_VERSION: &str = "2.1.6.0";
+const WB_EXPECTED_RECIPES_COUNT: usize = 630;
+const WB_EXPECTED_INGREDIENTS_COUNT: usize = 853;
 
 #[derive(Deserialize)]
 struct RecipesPayload {
@@ -61,8 +63,12 @@ async fn fetch_upstream_crafting_ingredients() -> Result<Vec<WynnCraftingIngredi
     resp.json().await.map_err(|e| e.to_string())
 }
 
-fn should_use_upstream_fallback(total_rows: usize, parsed_rows: usize) -> bool {
-    parsed_rows == 0 || parsed_rows < total_rows
+fn should_use_upstream_fallback(
+    total_rows: usize,
+    parsed_rows: usize,
+    expected_count_floor: usize,
+) -> bool {
+    parsed_rows == 0 || parsed_rows < total_rows || parsed_rows < expected_count_floor
 }
 
 #[derive(sqlx::FromRow)]
@@ -245,10 +251,10 @@ pub async fn get_crafting_recipes(
         }
     }
 
-    if should_use_upstream_fallback(total_rows, out.len()) {
+    if should_use_upstream_fallback(total_rows, out.len(), WB_EXPECTED_RECIPES_COUNT) {
         tracing::warn!(
-            "Crafting recipe table is incomplete (rows={total_rows}, parsed={}, failures={parse_failures}); serving upstream fallback data",
-            out.len()
+            "Crafting recipe table is incomplete (rows={total_rows}, parsed={}, failures={parse_failures}, expected_floor={WB_EXPECTED_RECIPES_COUNT}); serving upstream fallback data",
+            out.len(),
         );
         if let Ok(upstream) = fetch_upstream_crafting_recipes().await {
             if !upstream.is_empty() {
@@ -297,10 +303,10 @@ pub async fn get_crafting_ingredients(
         }
     }
 
-    if should_use_upstream_fallback(total_rows, out.len()) {
+    if should_use_upstream_fallback(total_rows, out.len(), WB_EXPECTED_INGREDIENTS_COUNT) {
         tracing::warn!(
-            "Crafting ingredient table is incomplete (rows={total_rows}, parsed={}, failures={parse_failures}); serving upstream fallback data",
-            out.len()
+            "Crafting ingredient table is incomplete (rows={total_rows}, parsed={}, failures={parse_failures}, expected_floor={WB_EXPECTED_INGREDIENTS_COUNT}); serving upstream fallback data",
+            out.len(),
         );
         if let Ok(upstream) = fetch_upstream_crafting_ingredients().await {
             if !upstream.is_empty() {
@@ -557,17 +563,31 @@ mod tests {
 
     #[test]
     fn should_use_upstream_fallback_when_no_rows_parse() {
-        assert!(should_use_upstream_fallback(5, 0));
+        assert!(should_use_upstream_fallback(5, 0, 1));
     }
 
     #[test]
     fn should_use_upstream_fallback_when_some_rows_fail_to_parse() {
-        assert!(should_use_upstream_fallback(5, 4));
+        assert!(should_use_upstream_fallback(5, 4, 1));
     }
 
     #[test]
     fn should_not_use_upstream_fallback_when_all_rows_parse() {
-        assert!(!should_use_upstream_fallback(5, 5));
+        assert!(!should_use_upstream_fallback(5, 5, 1));
+    }
+
+    #[test]
+    fn should_use_upstream_fallback_when_dataset_below_expected_floor() {
+        assert!(should_use_upstream_fallback(
+            600,
+            600,
+            WB_EXPECTED_RECIPES_COUNT
+        ));
+        assert!(should_use_upstream_fallback(
+            800,
+            800,
+            WB_EXPECTED_INGREDIENTS_COUNT
+        ));
     }
 
     #[test]

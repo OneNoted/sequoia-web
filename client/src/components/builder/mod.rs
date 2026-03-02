@@ -13,7 +13,7 @@ pub mod slot;
 pub mod stats_display;
 pub mod tome_panel;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
@@ -282,9 +282,33 @@ pub fn BuilderPage() -> impl IntoView {
                 return;
             }
 
-            let missing_core_data = state.crafting_recipes.get().is_empty()
-                || state.crafting_ingredients.get().is_empty()
-                || state.wb_id_to_name.get().is_empty();
+            let recipes = state.crafting_recipes.get();
+            let ingredients = state.crafting_ingredients.get();
+
+            let crafted_sources: Vec<_> = state
+                .equipment
+                .iter()
+                .filter_map(|slot| match slot.get() {
+                    EquipmentEntry::Crafted { source, .. } => Some(source),
+                    _ => None,
+                })
+                .collect();
+
+            let missing_recipe_ids: HashSet<u16> = crafted_sources
+                .iter()
+                .filter_map(|src| (!recipes.contains_key(&src.recipe_id)).then_some(src.recipe_id))
+                .collect();
+            let missing_ingredient_ids: HashSet<u16> = crafted_sources
+                .iter()
+                .flat_map(|src| src.ingredient_ids.iter().copied())
+                .filter(|id| *id != 4000 && !ingredients.contains_key(id))
+                .collect();
+
+            let missing_core_data = recipes.is_empty()
+                || ingredients.is_empty()
+                || state.wb_id_to_name.get().is_empty()
+                || !missing_recipe_ids.is_empty()
+                || !missing_ingredient_ids.is_empty();
             if !missing_core_data {
                 return;
             }
@@ -296,10 +320,13 @@ pub fn BuilderPage() -> impl IntoView {
             retry_attempts.set(attempts + 1);
 
             let state = state.clone();
+            let should_refetch_recipes = recipes.is_empty() || !missing_recipe_ids.is_empty();
+            let should_refetch_ingredients =
+                ingredients.is_empty() || !missing_ingredient_ids.is_empty();
             leptos::task::spawn_local(async move {
                 TimeoutFuture::new(1_500).await;
 
-                if state.crafting_recipes.get().is_empty() {
+                if should_refetch_recipes {
                     if let Ok(recipes) = fetch_crafting_recipes().await {
                         if !recipes.is_empty() {
                             let mut map = HashMap::with_capacity(recipes.len());
@@ -311,7 +338,7 @@ pub fn BuilderPage() -> impl IntoView {
                     }
                 }
 
-                if state.crafting_ingredients.get().is_empty() {
+                if should_refetch_ingredients {
                     if let Ok(ingredients) = fetch_crafting_ingredients().await {
                         if !ingredients.is_empty() {
                             let mut map = HashMap::with_capacity(ingredients.len());
