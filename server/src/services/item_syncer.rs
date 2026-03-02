@@ -57,7 +57,7 @@ pub async fn start_syncer(db: PgPool) {
 async fn sync_items(
     client: &reqwest::Client,
     db: &PgPool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     tracing::info!("Syncing Wynncraft items...");
 
     let resp = client
@@ -160,7 +160,7 @@ struct AspectResponse {
 async fn sync_aspects(
     client: &reqwest::Client,
     db: &PgPool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     tracing::info!("Syncing raid aspects...");
 
     let resp = client.get("https://nori.fish/api/aspects").send().await?;
@@ -258,53 +258,117 @@ struct TomesPayload {
 async fn sync_wynnbuilder_datasets(
     client: &reqwest::Client,
     db: &PgPool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     tracing::info!("Syncing WynnBuilder datasets (v{})...", WB_DATA_VERSION);
+    let mut synced_groups = 0u32;
+    let mut failures: Vec<String> = Vec::new();
 
-    let recipes_payload: RecipesPayload =
-        fetch_json(client, wb_data_url("recipes.json").as_str()).await?;
-    let ingredients: Vec<WynnCraftingIngredient> =
-        fetch_json(client, wb_data_url("ingreds.json").as_str()).await?;
-    let tomes_payload: TomesPayload =
-        fetch_json(client, wb_data_url("tomes.json").as_str()).await?;
-    let aspects_json: serde_json::Value =
-        fetch_json(client, wb_data_url("aspects.json").as_str()).await?;
-    let atree_json: serde_json::Value =
-        fetch_json(client, wb_data_url("atree.json").as_str()).await?;
-    let majids_json: serde_json::Value =
-        fetch_json(client, wb_data_url("majid.json").as_str()).await?;
-    let wb_items_json: serde_json::Value =
-        fetch_json(client, wb_data_url("items.json").as_str()).await?;
+    match fetch_json::<RecipesPayload>(client, wb_data_url("recipes.json").as_str()).await {
+        Ok(payload) => match upsert_recipes(db, &payload.recipes).await {
+            Ok(count) => {
+                synced_groups += 1;
+                tracing::info!("Synced {count} crafting recipes");
+            }
+            Err(e) => failures.push(format!("recipes upsert failed: {e}")),
+        },
+        Err(e) => failures.push(format!("recipes fetch failed: {e}")),
+    }
 
-    let sets_json: serde_json::Value =
+    match fetch_json::<Vec<WynnCraftingIngredient>>(client, wb_data_url("ingreds.json").as_str())
+        .await
+    {
+        Ok(payload) => match upsert_ingredients(db, &payload).await {
+            Ok(count) => {
+                synced_groups += 1;
+                tracing::info!("Synced {count} crafting ingredients");
+            }
+            Err(e) => failures.push(format!("ingredients upsert failed: {e}")),
+        },
+        Err(e) => failures.push(format!("ingredients fetch failed: {e}")),
+    }
+
+    match fetch_json::<TomesPayload>(client, wb_data_url("tomes.json").as_str()).await {
+        Ok(payload) => match upsert_tomes(db, &payload.tomes).await {
+            Ok(count) => {
+                synced_groups += 1;
+                tracing::info!("Synced {count} tomes");
+            }
+            Err(e) => failures.push(format!("tomes upsert failed: {e}")),
+        },
+        Err(e) => failures.push(format!("tomes fetch failed: {e}")),
+    }
+
+    match fetch_json::<serde_json::Value>(client, wb_data_url("aspects.json").as_str()).await {
+        Ok(payload) => match upsert_builder_aspects(db, &payload).await {
+            Ok(count) => {
+                synced_groups += 1;
+                tracing::info!("Synced {count} builder aspects");
+            }
+            Err(e) => failures.push(format!("builder aspects upsert failed: {e}")),
+        },
+        Err(e) => failures.push(format!("builder aspects fetch failed: {e}")),
+    }
+
+    match fetch_json::<serde_json::Value>(client, wb_data_url("atree.json").as_str()).await {
+        Ok(payload) => match upsert_atree(db, &payload).await {
+            Ok(count) => {
+                synced_groups += 1;
+                tracing::info!("Synced {count} ability tree nodes");
+            }
+            Err(e) => failures.push(format!("ability tree upsert failed: {e}")),
+        },
+        Err(e) => failures.push(format!("ability tree fetch failed: {e}")),
+    }
+
+    let sets_payload =
         match fetch_json::<serde_json::Value>(client, wb_data_url("sets.json").as_str()).await {
-            Ok(v) => v,
+            Ok(value) => value,
             Err(e) => {
                 tracing::warn!("Failed to fetch sets.json, defaulting to empty set list: {e}");
                 serde_json::json!({})
             }
         };
+    match upsert_sets(db, &sets_payload).await {
+        Ok(count) => {
+            synced_groups += 1;
+            tracing::info!("Synced {count} sets");
+        }
+        Err(e) => failures.push(format!("sets upsert failed: {e}")),
+    }
 
-    let recipes_synced = upsert_recipes(db, &recipes_payload.recipes).await?;
-    let ingredients_synced = upsert_ingredients(db, &ingredients).await?;
-    let tomes_synced = upsert_tomes(db, &tomes_payload.tomes).await?;
-    let aspects_synced = upsert_builder_aspects(db, &aspects_json).await?;
-    let atree_synced = upsert_atree(db, &atree_json).await?;
-    let sets_synced = upsert_sets(db, &sets_json).await?;
-    let majids_synced = upsert_majids(db, &majids_json).await?;
-    let wb_map_synced = upsert_wb_item_map(db, &wb_items_json).await?;
+    match fetch_json::<serde_json::Value>(client, wb_data_url("majid.json").as_str()).await {
+        Ok(payload) => match upsert_majids(db, &payload).await {
+            Ok(count) => {
+                synced_groups += 1;
+                tracing::info!("Synced {count} major-id records");
+            }
+            Err(e) => failures.push(format!("major-id upsert failed: {e}")),
+        },
+        Err(e) => failures.push(format!("major-id fetch failed: {e}")),
+    }
 
-    tracing::info!(
-        "WynnBuilder sync complete: recipes={}, ingredients={}, tomes={}, builder_aspects={}, atree_nodes={}, sets={}, majids={}, wb_item_map={}",
-        recipes_synced,
-        ingredients_synced,
-        tomes_synced,
-        aspects_synced,
-        atree_synced,
-        sets_synced,
-        majids_synced,
-        wb_map_synced
-    );
+    match fetch_json::<serde_json::Value>(client, wb_data_url("items.json").as_str()).await {
+        Ok(payload) => match upsert_wb_item_map(db, &payload).await {
+            Ok(count) => {
+                synced_groups += 1;
+                tracing::info!("Synced {count} WB item map records");
+            }
+            Err(e) => failures.push(format!("WB item map upsert failed: {e}")),
+        },
+        Err(e) => failures.push(format!("WB item map fetch failed: {e}")),
+    }
+
+    if !failures.is_empty() {
+        tracing::warn!(
+            "WynnBuilder dataset sync completed with {} issue(s): {}",
+            failures.len(),
+            failures.join(" | ")
+        );
+    }
+
+    if synced_groups == 0 {
+        return Err("all WynnBuilder dataset sync operations failed".into());
+    }
 
     Ok(())
 }
@@ -312,7 +376,7 @@ async fn sync_wynnbuilder_datasets(
 async fn fetch_json<T: for<'de> Deserialize<'de>>(
     client: &reqwest::Client,
     url: &str,
-) -> Result<T, Box<dyn std::error::Error>> {
+) -> Result<T, Box<dyn std::error::Error + Send + Sync>> {
     let resp = client.get(url).send().await?;
     if !resp.status().is_success() {
         return Err(format!("{} returned {}", url, resp.status()).into());
@@ -327,7 +391,7 @@ fn wb_data_url(file: &str) -> String {
 async fn upsert_recipes(
     db: &PgPool,
     recipes: &[WynnCraftingRecipe],
-) -> Result<u32, Box<dyn std::error::Error>> {
+) -> Result<u32, Box<dyn std::error::Error + Send + Sync>> {
     let mut success = 0u32;
     for recipe in recipes {
         let result = sqlx::query(
@@ -381,7 +445,7 @@ async fn upsert_recipes(
 async fn upsert_ingredients(
     db: &PgPool,
     ingredients: &[WynnCraftingIngredient],
-) -> Result<u32, Box<dyn std::error::Error>> {
+) -> Result<u32, Box<dyn std::error::Error + Send + Sync>> {
     let mut success = 0u32;
     for ing in ingredients {
         let result = sqlx::query(
@@ -429,7 +493,7 @@ async fn upsert_ingredients(
 async fn upsert_tomes(
     db: &PgPool,
     tomes: &[serde_json::Value],
-) -> Result<u32, Box<dyn std::error::Error>> {
+) -> Result<u32, Box<dyn std::error::Error + Send + Sync>> {
     let mut success = 0u32;
     let mut ids = Vec::with_capacity(tomes.len());
 
@@ -495,7 +559,7 @@ async fn upsert_tomes(
 async fn upsert_builder_aspects(
     db: &PgPool,
     aspects: &serde_json::Value,
-) -> Result<u32, Box<dyn std::error::Error>> {
+) -> Result<u32, Box<dyn std::error::Error + Send + Sync>> {
     let mut success = 0u32;
     let mut class_names = Vec::new();
     let mut ids = Vec::new();
@@ -581,7 +645,7 @@ async fn upsert_builder_aspects(
 async fn upsert_atree(
     db: &PgPool,
     atree: &serde_json::Value,
-) -> Result<u32, Box<dyn std::error::Error>> {
+) -> Result<u32, Box<dyn std::error::Error + Send + Sync>> {
     let mut success = 0u32;
     let mut class_names = Vec::new();
     let mut ids = Vec::new();
@@ -661,7 +725,7 @@ async fn upsert_atree(
 async fn upsert_sets(
     db: &PgPool,
     sets: &serde_json::Value,
-) -> Result<u32, Box<dyn std::error::Error>> {
+) -> Result<u32, Box<dyn std::error::Error + Send + Sync>> {
     let mut success = 0u32;
     let mut set_names = Vec::new();
 
@@ -718,7 +782,7 @@ async fn upsert_sets(
 async fn upsert_majids(
     db: &PgPool,
     majids: &serde_json::Value,
-) -> Result<u32, Box<dyn std::error::Error>> {
+) -> Result<u32, Box<dyn std::error::Error + Send + Sync>> {
     let mut success = 0u32;
     let mut keys = Vec::new();
 
@@ -784,7 +848,7 @@ async fn upsert_majids(
 async fn upsert_wb_item_map(
     db: &PgPool,
     wb_items: &serde_json::Value,
-) -> Result<u32, Box<dyn std::error::Error>> {
+) -> Result<u32, Box<dyn std::error::Error + Send + Sync>> {
     let items = wb_items
         .get("items")
         .and_then(|v| v.as_array())

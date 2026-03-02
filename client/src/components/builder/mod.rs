@@ -15,6 +15,7 @@ pub mod tome_panel;
 
 use std::collections::HashMap;
 
+use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
 
 use sequoia_home_shared::builder::build::BuildDefinition;
@@ -260,6 +261,77 @@ pub fn BuilderPage() -> impl IntoView {
             }
 
             state.item_db.set(db);
+        });
+    }
+
+    // If imported builds include crafted entries but datasets are still missing,
+    // retry core dataset fetches a few times to ride out backend sync startup races.
+    {
+        let state = state.clone();
+        let retry_attempts = RwSignal::new(0u8);
+        Effect::new(move |_| {
+            if state.loading.get() {
+                return;
+            }
+
+            let has_crafted_entries = state
+                .equipment
+                .iter()
+                .any(|slot| matches!(slot.get(), EquipmentEntry::Crafted { .. }));
+            if !has_crafted_entries {
+                return;
+            }
+
+            let missing_core_data = state.crafting_recipes.get().is_empty()
+                || state.crafting_ingredients.get().is_empty()
+                || state.wb_id_to_name.get().is_empty();
+            if !missing_core_data {
+                return;
+            }
+
+            let attempts = retry_attempts.get();
+            if attempts >= 6 {
+                return;
+            }
+            retry_attempts.set(attempts + 1);
+
+            let state = state.clone();
+            leptos::task::spawn_local(async move {
+                TimeoutFuture::new(1_500).await;
+
+                if state.crafting_recipes.get().is_empty() {
+                    if let Ok(recipes) = fetch_crafting_recipes().await {
+                        if !recipes.is_empty() {
+                            let mut map = HashMap::with_capacity(recipes.len());
+                            for recipe in recipes {
+                                map.insert(recipe.id, recipe);
+                            }
+                            state.crafting_recipes.set(map);
+                        }
+                    }
+                }
+
+                if state.crafting_ingredients.get().is_empty() {
+                    if let Ok(ingredients) = fetch_crafting_ingredients().await {
+                        if !ingredients.is_empty() {
+                            let mut map = HashMap::with_capacity(ingredients.len());
+                            for ingredient in ingredients {
+                                map.insert(ingredient.id, ingredient);
+                            }
+                            state.crafting_ingredients.set(map);
+                        }
+                    }
+                }
+
+                if state.wb_id_to_name.get().is_empty() {
+                    if let Ok((id_to_name, name_to_id)) = fetch_wynnbuilder_ids().await {
+                        if !id_to_name.is_empty() {
+                            state.wb_id_to_name.set(id_to_name);
+                            state.wb_name_to_id.set(name_to_id);
+                        }
+                    }
+                }
+            });
         });
     }
 
