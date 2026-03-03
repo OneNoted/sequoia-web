@@ -78,18 +78,18 @@ pub fn Stats() -> impl IntoView {
                                             let delay = format!("animation-delay: {}ms", i * 100);
                                             view! {
                                                 <div
-                                                    class="text-center"
+                                                    class="stat-item-ambient text-center"
                                                     style=delay
                                                 >
-                                                    <div class="w-8 h-8 sm:w-10 sm:h-10 mx-auto mb-2 sm:mb-3 rounded-lg bg-surface flex items-center justify-center text-gold/70">
+                                                    <div class="stat-icon-ambient w-8 h-8 sm:w-10 sm:h-10 mx-auto mb-2 sm:mb-3 rounded-lg bg-surface flex items-center justify-center text-gold/70">
                                                         <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
                                                             <path stroke-linecap="round" stroke-linejoin="round" d=stat.icon />
                                                         </svg>
                                                     </div>
-                                                    <div class="font-display text-2xl sm:text-3xl lg:text-4xl text-text-primary mb-1">
+                                                    <div class="stat-value-ambient font-display text-2xl sm:text-3xl lg:text-4xl text-text-primary mb-1">
                                                         <AnimatedCounter target=val />
                                                     </div>
-                                                    <div class="text-sm text-text-secondary font-display tracking-widest uppercase">
+                                                    <div class="stat-label-ambient text-sm text-text-secondary font-display tracking-widest uppercase">
                                                         {stat.label}
                                                     </div>
                                                 </div>

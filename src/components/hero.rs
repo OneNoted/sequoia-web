@@ -72,7 +72,7 @@ pub fn Hero() -> impl IntoView {
     });
 
     view! {
-        <section class="relative h-[85vh] sm:h-screen flex items-center justify-center overflow-hidden">
+        <section class="hero-section-ambient relative h-[85vh] sm:h-screen flex items-center justify-center overflow-hidden">
             // Background image with parallax
             <div class="absolute inset-0 overflow-hidden">
                 <img
@@ -101,14 +101,14 @@ pub fn Hero() -> impl IntoView {
 
             // Foreground content
             <div class="relative z-20 text-center px-6 max-w-3xl mx-auto">
-                <h1 class="font-display text-5xl sm:text-6xl md:text-7xl lg:text-8xl font-bold tracking-wide text-gold-gradient animate-fade-in-up">
+                <h1 class="hero-title-ambient font-display text-5xl sm:text-6xl md:text-7xl lg:text-8xl font-bold tracking-wide text-gold-gradient animate-fade-in-up">
                     "Sequoia"
                 </h1>
             </div>
 
             // Scroll indicator
-            <div class="absolute bottom-6 sm:bottom-8 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-2 animate-fade-in delay-600">
-                <span class="text-text-dim text-sm font-display tracking-widest uppercase">"Explore"</span>
+            <div class="hero-scroll-ambient absolute bottom-6 sm:bottom-8 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-2 animate-fade-in delay-600">
+                <span class="hero-kicker-ambient text-text-dim text-sm font-display tracking-widest uppercase">"Explore"</span>
                 <div class="w-5 h-5 border-b-2 border-r-2 border-gold/50 animate-scroll-hint" style="transform: rotate(45deg);" />
             </div>
         </section>

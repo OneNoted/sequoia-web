@@ -31,15 +31,15 @@ pub fn Nav() -> impl IntoView {
         });
     });
 
-    let nav_link_class = "text-sm font-display tracking-wide text-text-secondary hover:text-text-primary transition-colors uppercase";
-    let mobile_link_class = "block text-base font-display tracking-wide text-text-secondary hover:text-text-primary transition-colors uppercase py-2";
+    let nav_link_class = "nav-link-animated text-sm font-display tracking-wide text-text-secondary hover:text-text-primary transition-colors uppercase";
+    let mobile_link_class = "mobile-link-animated block text-base font-display tracking-wide text-text-secondary hover:text-text-primary transition-colors uppercase py-2";
 
     view! {
         <nav class="fixed top-0 left-0 right-0 z-[100] bg-abyss/80 backdrop-blur-sm border-b border-border-subtle">
             <div class="max-w-7xl mx-auto px-4 sm:px-6 flex items-center justify-between h-14">
                 <a
                     href="/"
-                    class="flex items-center gap-2 font-display text-sm text-gold tracking-wider hover:text-gold-light transition-colors"
+                    class="nav-brand-ambient flex items-center gap-2 font-display text-sm text-gold tracking-wider hover:text-gold-light transition-colors"
                 >
                     "SEQUOIA"
                 </a>
@@ -61,7 +61,7 @@ pub fn Nav() -> impl IntoView {
                         href="https://map.seqwawa.com"
                         target="_blank"
                         rel="noopener"
-                        class="text-sm font-display tracking-wide text-gold/80 hover:text-gold transition-colors uppercase"
+                        class="nav-link-animated text-sm font-display tracking-wide text-gold/80 hover:text-gold transition-colors uppercase"
                     >
                         "Map"
                     </a>
@@ -109,7 +109,7 @@ pub fn Nav() -> impl IntoView {
                             href="https://map.seqwawa.com"
                             target="_blank"
                             rel="noopener"
-                            class="block text-base font-display tracking-wide text-gold/80 hover:text-gold transition-colors uppercase py-2"
+                            class="mobile-link-animated block text-base font-display tracking-wide text-gold/80 hover:text-gold transition-colors uppercase py-2"
                             on:click=move |_| close_menu()
                         >
                             "Map"

@@ -555,7 +555,7 @@ pub fn Exhibition() -> impl IntoView {
 
                                 <div class="exhibition-heading" style=heading_style>
                                     <div class="exhibition-heading-line" />
-                                    <h2 class="font-display text-2xl sm:text-3xl text-gold-gradient tracking-[0.15em] uppercase">
+                                    <h2 class="section-heading-ambient font-display text-2xl sm:text-3xl text-gold-gradient tracking-[0.15em] uppercase">
                                         "Gallery"
                                     </h2>
                                     <div class="exhibition-heading-line" />
@@ -666,7 +666,7 @@ pub fn Exhibition() -> impl IntoView {
                 <div class="py-8 bg-deep">
                     <div class="flex items-center justify-center gap-4 mb-6 px-4">
                         <div class="exhibition-heading-line" />
-                        <h2 class="font-display text-xl text-gold-gradient tracking-[0.15em] uppercase">
+                        <h2 class="section-heading-ambient font-display text-xl text-gold-gradient tracking-[0.15em] uppercase">
                             "Gallery"
                         </h2>
                         <div class="exhibition-heading-line" />
