@@ -16,6 +16,8 @@ RUN cargo chef prepare --recipe-path frontend-recipe.json
 
 FROM wasm-chef AS frontend-cook
 COPY --from=frontend-planner /build/frontend-recipe.json frontend-recipe.json
+COPY Cargo.toml Cargo.lock ./
+COPY shared/ shared/
 RUN cargo chef cook --release --target wasm32-unknown-unknown --recipe-path frontend-recipe.json
 
 FROM frontend-cook AS client-build
