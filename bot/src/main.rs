@@ -11,7 +11,7 @@ use reqwest::Client as HttpClient;
 use serde::Deserialize;
 use serenity::all::{
     ChannelId, CreateEmbed, CreateMessage, EventHandler, GatewayIntents, GuildId,
-    GuildMemberUpdateEvent, Member, Reaction, ReactionType, Ready, RoleId, User, UserId,
+    GuildMemberUpdateEvent, Member, Message, Reaction, ReactionType, Ready, RoleId, User, UserId,
 };
 use serenity::async_trait;
 use serenity::prelude::{Client, Context as DiscordContext};
@@ -25,6 +25,8 @@ const DEFAULT_WYNN_GUILD_NAME: &str = "Sequoia";
 const REACTION_RESOLVED_MUTE: &str = "✅";
 const REACTION_MUTE: &str = "🤐";
 const REACTION_DISMISS: &str = "❌";
+const NOTIFY_ROLE_COMMAND_PRIMARY: &str = "!notify-reminders";
+const NOTIFY_ROLE_COMMAND_ALIAS: &str = "!notify-role";
 
 #[derive(Clone)]
 struct MonitorConfig {
@@ -35,6 +37,7 @@ struct MonitorConfig {
     wynn_guild_name: String,
     warning_channel_id: ChannelId,
     escalation_channel_id: ChannelId,
+    reminder_notify_role_id: Option<RoleId>,
     scan_interval: Duration,
     full_sync_interval: Duration,
 }
@@ -57,6 +60,8 @@ impl MonitorConfig {
         let warning_channel_id = parse_required_id::<ChannelId>("DISCORD_WARNING_CHANNEL_ID")?;
         let escalation_channel_id =
             parse_required_id::<ChannelId>("DISCORD_ESCALATION_CHANNEL_ID")?;
+        let reminder_notify_role_id =
+            parse_optional_id::<RoleId>("DISCORD_REMINDER_NOTIFY_ROLE_ID")?;
 
         let scan_interval_secs = env::var("RECRUIT_SCAN_INTERVAL_SECS")
             .ok()
@@ -75,6 +80,7 @@ impl MonitorConfig {
             wynn_guild_name,
             warning_channel_id,
             escalation_channel_id,
+            reminder_notify_role_id,
             scan_interval: Duration::from_secs(scan_interval_secs.max(60)),
             full_sync_interval: Duration::from_secs(full_sync_interval_secs.max(60)),
         })
@@ -200,6 +206,12 @@ impl EventHandler for MonitorHandler {
             tracing::warn!("Failed to process reaction_add: {e}");
         }
     }
+
+    async fn message(&self, ctx: DiscordContext, msg: Message) {
+        if let Err(e) = handle_notification_role_command(&ctx, &self.state, msg).await {
+            tracing::warn!("Failed to process notification role command: {e}");
+        }
+    }
 }
 
 #[tokio::main]
@@ -236,7 +248,9 @@ async fn main() -> Result<()> {
 
     let intents = GatewayIntents::GUILDS
         | GatewayIntents::GUILD_MEMBERS
-        | GatewayIntents::GUILD_MESSAGE_REACTIONS;
+        | GatewayIntents::GUILD_MESSAGE_REACTIONS
+        | GatewayIntents::GUILD_MESSAGES
+        | GatewayIntents::MESSAGE_CONTENT;
 
     let mut client = Client::builder(cfg.token, intents)
         .event_handler(MonitorHandler {
@@ -266,6 +280,28 @@ where
         .parse()
         .with_context(|| format!("{key} must be a numeric Discord snowflake"))?;
     Ok(T::from(parsed))
+}
+
+fn parse_optional_id<T>(key: &str) -> Result<Option<T>>
+where
+    T: From<u64>,
+{
+    let Some(raw) = env::var(key).ok() else {
+        return Ok(None);
+    };
+
+    let trimmed = raw.trim();
+    let lowered = trimmed.to_ascii_lowercase();
+    if trimmed.is_empty()
+        || matches!(lowered.as_str(), "0" | "false" | "off" | "none" | "disabled")
+    {
+        return Ok(None);
+    }
+
+    let parsed: u64 = trimmed
+        .parse()
+        .with_context(|| format!("{key} must be a numeric Discord snowflake"))?;
+    Ok(Some(T::from(parsed)))
 }
 
 fn parse_id_set<T>(raw: &str) -> Result<HashSet<T>>
@@ -964,6 +1000,14 @@ struct AlertMessageRow {
 }
 
 #[derive(Clone, Copy, Debug)]
+enum NotificationRoleCommandAction {
+    Toggle,
+    Subscribe,
+    Unsubscribe,
+    Status,
+}
+
+#[derive(Clone, Copy, Debug)]
 enum AlertReactionAction {
     ResolvedMuted,
     Muted,
@@ -997,6 +1041,177 @@ impl AlertReactionAction {
             Self::Dismissed => None,
         }
     }
+}
+
+fn parse_notification_role_command(input: &str) -> Option<Result<NotificationRoleCommandAction>> {
+    let mut parts = input.split_whitespace();
+    let command = parts.next()?.to_ascii_lowercase();
+    if command != NOTIFY_ROLE_COMMAND_PRIMARY && command != NOTIFY_ROLE_COMMAND_ALIAS {
+        return None;
+    }
+
+    let action = match parts.next().map(|s| s.to_ascii_lowercase()) {
+        None => NotificationRoleCommandAction::Toggle,
+        Some(value) if value == "toggle" => NotificationRoleCommandAction::Toggle,
+        Some(value) if value == "on" || value == "subscribe" || value == "enable" => {
+            NotificationRoleCommandAction::Subscribe
+        }
+        Some(value) if value == "off" || value == "unsubscribe" || value == "disable" => {
+            NotificationRoleCommandAction::Unsubscribe
+        }
+        Some(value) if value == "status" => NotificationRoleCommandAction::Status,
+        _ => {
+            return Some(Err(anyhow::anyhow!(
+                "Usage: `{NOTIFY_ROLE_COMMAND_PRIMARY} [on|off|toggle|status]`"
+            )));
+        }
+    };
+
+    if parts.next().is_some() {
+        return Some(Err(anyhow::anyhow!(
+            "Usage: `{NOTIFY_ROLE_COMMAND_PRIMARY} [on|off|toggle|status]`"
+        )));
+    }
+
+    Some(Ok(action))
+}
+
+async fn handle_notification_role_command(
+    ctx: &DiscordContext,
+    state: &MonitorState,
+    message: Message,
+) -> Result<()> {
+    if message.author.bot {
+        return Ok(());
+    }
+
+    let Some(parsed) = parse_notification_role_command(&message.content) else {
+        return Ok(());
+    };
+
+    let action = match parsed {
+        Ok(action) => action,
+        Err(usage_error) => {
+            message
+                .channel_id
+                .say(&ctx.http, usage_error.to_string())
+                .await?;
+            return Ok(());
+        }
+    };
+
+    let Some(guild_id) = message.guild_id else {
+        message
+            .channel_id
+            .say(
+                &ctx.http,
+                "This command can only be used inside a server channel.",
+            )
+            .await?;
+        return Ok(());
+    };
+
+    let Some(role_id) = state.cfg.reminder_notify_role_id else {
+        message
+            .channel_id
+            .say(
+                &ctx.http,
+                "Reminder role signup is disabled right now (DISCORD_REMINDER_NOTIFY_ROLE_ID is unset).",
+            )
+            .await?;
+        return Ok(());
+    };
+
+    let member = guild_id.member(&ctx.http, message.author.id).await?;
+    let has_role = member.roles.contains(&role_id);
+
+    let response = match action {
+        NotificationRoleCommandAction::Status => {
+            if has_role {
+                format!(
+                    "You are subscribed to reminder notifications for <@&{}>.",
+                    role_id.get()
+                )
+            } else {
+                format!(
+                    "You are not subscribed to reminder notifications for <@&{}>.",
+                    role_id.get()
+                )
+            }
+        }
+        NotificationRoleCommandAction::Subscribe => {
+            if has_role {
+                format!("You already have <@&{}>.", role_id.get())
+            } else {
+                match member.add_role(&ctx.http, role_id).await {
+                    Ok(_) => format!("Subscribed. You now have <@&{}>.", role_id.get()),
+                    Err(e) => {
+                        tracing::warn!(
+                            "Failed to add reminder notify role {} in guild {}: {}",
+                            role_id,
+                            guild_id,
+                            e
+                        );
+                        "I couldn't add that role. Check bot role hierarchy and `Manage Roles` permission."
+                            .to_string()
+                    }
+                }
+            }
+        }
+        NotificationRoleCommandAction::Unsubscribe => {
+            if !has_role {
+                format!("You do not currently have <@&{}>.", role_id.get())
+            } else {
+                match member.remove_role(&ctx.http, role_id).await {
+                    Ok(_) => format!("Unsubscribed. Removed <@&{}>.", role_id.get()),
+                    Err(e) => {
+                        tracing::warn!(
+                            "Failed to remove reminder notify role {} in guild {}: {}",
+                            role_id,
+                            guild_id,
+                            e
+                        );
+                        "I couldn't remove that role. Check bot role hierarchy and `Manage Roles` permission."
+                            .to_string()
+                    }
+                }
+            }
+        }
+        NotificationRoleCommandAction::Toggle => {
+            if has_role {
+                match member.remove_role(&ctx.http, role_id).await {
+                    Ok(_) => format!("Unsubscribed. Removed <@&{}>.", role_id.get()),
+                    Err(e) => {
+                        tracing::warn!(
+                            "Failed to remove reminder notify role {} in guild {}: {}",
+                            role_id,
+                            guild_id,
+                            e
+                        );
+                        "I couldn't remove that role. Check bot role hierarchy and `Manage Roles` permission."
+                            .to_string()
+                    }
+                }
+            } else {
+                match member.add_role(&ctx.http, role_id).await {
+                    Ok(_) => format!("Subscribed. You now have <@&{}>.", role_id.get()),
+                    Err(e) => {
+                        tracing::warn!(
+                            "Failed to add reminder notify role {} in guild {}: {}",
+                            role_id,
+                            guild_id,
+                            e
+                        );
+                        "I couldn't add that role. Check bot role hierarchy and `Manage Roles` permission."
+                            .to_string()
+                    }
+                }
+            }
+        }
+    };
+
+    message.channel_id.say(&ctx.http, response).await?;
+    Ok(())
 }
 
 async fn handle_alert_reaction(
@@ -1204,6 +1419,7 @@ async fn scan_and_send_alerts_inner(
                 candidate.discord_display_name.as_deref(),
                 4,
                 state.cfg.warning_channel_id,
+                state.cfg.reminder_notify_role_id,
                 "WARNING",
                 elapsed.num_days(),
             )
@@ -1221,6 +1437,7 @@ async fn scan_and_send_alerts_inner(
                 candidate.discord_display_name.as_deref(),
                 7,
                 state.cfg.escalation_channel_id,
+                state.cfg.reminder_notify_role_id,
                 "ESCALATION",
                 elapsed.num_days(),
             )
@@ -1241,6 +1458,7 @@ async fn maybe_send_threshold_alert(
     discord_display_name: Option<&str>,
     threshold_days: i32,
     channel_id: ChannelId,
+    reminder_notify_role_id: Option<RoleId>,
     label: &str,
     elapsed_days: i64,
 ) -> Result<()> {
@@ -1301,8 +1519,15 @@ async fn maybe_send_threshold_alert(
             false,
         );
 
+    let mut outbound = CreateMessage::new().embed(embed);
+    if threshold_days == 4 {
+        if let Some(role_id) = reminder_notify_role_id {
+            outbound = outbound.content(format!("<@&{}>", role_id.get()));
+        }
+    }
+
     let message = channel_id
-        .send_message(http, CreateMessage::new().embed(embed))
+        .send_message(http, outbound)
         .await
         .with_context(|| format!("failed to send {label} alert"))?;
 
