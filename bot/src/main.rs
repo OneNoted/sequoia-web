@@ -10,8 +10,9 @@ use anyhow::{Context, Result};
 use reqwest::Client as HttpClient;
 use serde::Deserialize;
 use serenity::all::{
-    ChannelId, CreateEmbed, CreateMessage, EventHandler, GatewayIntents, GuildId,
-    GuildMemberUpdateEvent, Member, Message, Reaction, ReactionType, Ready, RoleId, User, UserId,
+    ChannelId, CreateAllowedMentions, CreateEmbed, CreateMessage, EventHandler, GatewayIntents,
+    GuildId, GuildMemberUpdateEvent, Member, Message, Reaction, ReactionType, Ready, RoleId, User,
+    UserId,
 };
 use serenity::async_trait;
 use serenity::prelude::{Client, Context as DiscordContext};
@@ -1286,6 +1287,7 @@ fn build_alert_embed(
             format!("<t:{joined_ts}:F> (<t:{joined_ts}:R>)"),
             false,
         )
+        .field("Discord User", format!("<@{discord_user_id}>"), true)
         .field("Discord User ID", format!("`{discord_user_id}`"), false)
         .field(
             "Triage",
@@ -1370,7 +1372,14 @@ async fn handle_preview_alert_command(
             &ctx.http,
             CreateMessage::new()
                 .content("_Preview only: no DB write, no role ping._")
-                .embed(embed),
+                .embed(embed)
+                .allowed_mentions(
+                    CreateAllowedMentions::new()
+                        .all_users(false)
+                        .all_roles(false)
+                        .everyone(false)
+                        .replied_user(false),
+                ),
         )
         .await?;
 
@@ -2031,11 +2040,18 @@ async fn maybe_send_threshold_alert(
     );
 
     let mut outbound = CreateMessage::new().embed(embed);
+    let mut allowed_mentions = CreateAllowedMentions::new()
+        .all_users(false)
+        .all_roles(false)
+        .everyone(false)
+        .replied_user(false);
     if threshold_days == 4 {
         if let Some(role_id) = reminder_notify_role_id {
             outbound = outbound.content(format!("<@&{}>", role_id.get()));
+            allowed_mentions = allowed_mentions.roles([role_id]);
         }
     }
+    outbound = outbound.allowed_mentions(allowed_mentions);
 
     let message = channel_id
         .send_message(http, outbound)
