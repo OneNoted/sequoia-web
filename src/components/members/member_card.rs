@@ -129,11 +129,11 @@ pub fn OfficerCard(
                     fallback_initial=uname_display.clone()
                     fallback_bg=fallback_bg
                 />
-                <span class="font-display text-xs sm:text-sm text-text-primary tracking-wide text-center truncate block w-full mt-2">
+                <span class="font-display text-sm text-text-primary tracking-wide text-center truncate block w-full mt-2">
                     {uname_display}
                 </span>
                 <span class=format!(
-                    "text-[10px] font-display tracking-widest uppercase px-2 py-0.5 rounded inline-block mt-1 {badge_class}"
+                    "text-xs font-display tracking-widest uppercase px-2 py-0.5 rounded inline-block mt-1 {badge_class}"
                 )>
                     {rank}
                 </span>
@@ -142,27 +142,27 @@ pub fn OfficerCard(
             <div class="officer-stats">
                 <div class="officer-stats-inner">
                     {move || officer_title().map(|title| view! {
-                        <p class="text-[11px] text-gold/80 font-display tracking-wide mb-1 text-center">{title}</p>
+                        <p class="text-xs text-gold/80 font-display tracking-wide mb-1 text-center">{title}</p>
                     })}
                     {move || officer_statement().map(|stmt| view! {
-                        <p class="text-[11px] text-text-secondary/80 italic leading-relaxed border-l-2 border-gold/20 pl-2 mb-1.5">
+                        <p class="text-xs text-text-secondary/80 italic leading-relaxed border-l-2 border-gold/20 pl-2 mb-1.5">
                             {stmt}
                         </p>
                     })}
                     <div class="space-y-0.5 w-full text-left">
-                        <div class="flex justify-between text-xs">
+                        <div class="flex justify-between text-sm">
                             <span class="text-text-dim">"XP"</span>
                             <span class="text-text-secondary">{xp_str}</span>
                         </div>
-                        <div class="flex justify-between text-xs">
+                        <div class="flex justify-between text-sm">
                             <span class="text-text-dim">"Wars"</span>
                             <span class="text-text-secondary">{move || wars_str().unwrap_or_else(|| "—".into())}</span>
                         </div>
-                        <div class="flex justify-between text-xs">
+                        <div class="flex justify-between text-sm">
                             <span class="text-text-dim">"Raids"</span>
                             <span class="text-text-secondary">{raids_str}</span>
                         </div>
-                        <div class="flex justify-between text-xs">
+                        <div class="flex justify-between text-sm">
                             <span class="text-text-dim">"Joined"</span>
                             <span class="text-text-secondary">{joined_str}</span>
                         </div>

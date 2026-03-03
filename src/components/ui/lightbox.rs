@@ -140,8 +140,8 @@ pub fn Lightbox(images: &'static [GalleryImage]) -> impl IntoView {
                                     class="lightbox-image"
                                 />
                                 <div class="mt-4 px-4">
-                                    <h3 class="font-display text-gold text-sm tracking-wide uppercase">{img.title}</h3>
-                                    <p class="text-text-secondary text-sm mt-1">{img.description}</p>
+                                    <h3 class="font-display text-gold text-base tracking-wide uppercase">{img.title}</h3>
+                                    <p class="text-text-secondary text-base mt-1">{img.description}</p>
                                 </div>
                             }
                         })

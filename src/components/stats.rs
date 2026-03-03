@@ -86,10 +86,10 @@ pub fn Stats() -> impl IntoView {
                                                             <path stroke-linecap="round" stroke-linejoin="round" d=stat.icon />
                                                         </svg>
                                                     </div>
-                                                    <div class="font-display text-xl sm:text-2xl lg:text-3xl text-text-primary mb-1">
+                                                    <div class="font-display text-2xl sm:text-3xl lg:text-4xl text-text-primary mb-1">
                                                         <AnimatedCounter target=val />
                                                     </div>
-                                                    <div class="text-xs text-text-secondary font-display tracking-widest uppercase">
+                                                    <div class="text-sm text-text-secondary font-display tracking-widest uppercase">
                                                         {stat.label}
                                                     </div>
                                                 </div>

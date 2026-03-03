@@ -18,7 +18,7 @@ pub fn ChibiParade() -> impl IntoView {
                 <div class="divider-gold mb-4 sm:mb-6 lg:mb-8" />
 
                 // Section label
-                <p class="text-center font-display text-xs tracking-[0.3em] uppercase text-gold/40 mb-4 sm:mb-6 lg:mb-8">
+                <p class="text-center font-display text-sm tracking-[0.3em] uppercase text-gold/40 mb-4 sm:mb-6 lg:mb-8">
                     "The Sequoian Tree"
                 </p>
 

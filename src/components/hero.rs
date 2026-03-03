@@ -55,7 +55,7 @@ pub fn Hero() -> impl IntoView {
 
             // Scroll indicator
             <div class="absolute bottom-6 sm:bottom-8 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-2 animate-fade-in delay-600">
-                <span class="text-text-dim text-xs font-display tracking-widest uppercase">"Explore"</span>
+                <span class="text-text-dim text-sm font-display tracking-widest uppercase">"Explore"</span>
                 <div class="w-5 h-5 border-b-2 border-r-2 border-gold/50 animate-scroll-hint" style="transform: rotate(45deg);" />
             </div>
         </section>
