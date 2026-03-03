@@ -66,6 +66,16 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
             return;
         };
 
+        // On touch/mobile, use native horizontal scrolling for a smoother UX.
+        let use_native_mobile_scroll = window
+            .match_media("(max-width: 639px), (hover: none), (pointer: coarse)")
+            .ok()
+            .flatten()
+            .is_some_and(|m| m.matches());
+        if use_native_mobile_scroll {
+            return;
+        }
+
         let speed_px_per_sec = match direction {
             ScrollDirection::Ltr => 42.0,
             ScrollDirection::Rtl => -42.0,
