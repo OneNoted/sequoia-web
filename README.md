@@ -83,6 +83,7 @@ Notes:
 - Recruit monitor time thresholds use Wynncraft guild join timestamps matched against Discord names (nickname/global name/username token matching).
 - Day 4 reminder alerts optionally ping `DISCORD_REMINDER_NOTIFY_ROLE_ID` when configured.
 - Users can self-subscribe/unsubscribe the reminder role with `!notify-reminders [on|off|toggle|status]` (alias: `!notify-role`).
+- Admins can send a test alert preview with `!preview-reminder [4|7|warning|escalation]` (alias: `!preview-alert`).
 - `web` and `bot` both auto-create required tables/schemas on startup.
 
 ## Post-deploy smoke tests

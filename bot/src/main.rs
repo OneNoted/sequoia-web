@@ -27,6 +27,8 @@ const REACTION_MUTE: &str = "🤐";
 const REACTION_DISMISS: &str = "❌";
 const NOTIFY_ROLE_COMMAND_PRIMARY: &str = "!notify-reminders";
 const NOTIFY_ROLE_COMMAND_ALIAS: &str = "!notify-role";
+const PREVIEW_COMMAND_PRIMARY: &str = "!preview-reminder";
+const PREVIEW_COMMAND_ALIAS: &str = "!preview-alert";
 
 #[derive(Clone)]
 struct MonitorConfig {
@@ -208,7 +210,18 @@ impl EventHandler for MonitorHandler {
     }
 
     async fn message(&self, ctx: DiscordContext, msg: Message) {
-        if let Err(e) = handle_notification_role_command(&ctx, &self.state, msg).await {
+        let preview_handled = match handle_preview_alert_command(&ctx, &self.state, &msg).await {
+            Ok(handled) => handled,
+            Err(e) => {
+                tracing::warn!("Failed to process preview alert command: {e}");
+                false
+            }
+        };
+        if preview_handled {
+            return;
+        }
+
+        if let Err(e) = handle_notification_role_command(&ctx, &self.state, &msg).await {
             tracing::warn!("Failed to process notification role command: {e}");
         }
     }
@@ -1008,6 +1021,35 @@ enum NotificationRoleCommandAction {
 }
 
 #[derive(Clone, Copy, Debug)]
+enum PreviewAlertKind {
+    WarningDay4,
+    EscalationDay7,
+}
+
+impl PreviewAlertKind {
+    fn threshold_days(self) -> i32 {
+        match self {
+            Self::WarningDay4 => 4,
+            Self::EscalationDay7 => 7,
+        }
+    }
+
+    fn elapsed_days(self) -> i64 {
+        match self {
+            Self::WarningDay4 => 4,
+            Self::EscalationDay7 => 7,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::WarningDay4 => "WARNING",
+            Self::EscalationDay7 => "ESCALATION",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 enum AlertReactionAction {
     ResolvedMuted,
     Muted,
@@ -1076,27 +1118,118 @@ fn parse_notification_role_command(input: &str) -> Option<Result<NotificationRol
     Some(Ok(action))
 }
 
-async fn handle_notification_role_command(
-    ctx: &DiscordContext,
-    state: &MonitorState,
-    message: Message,
-) -> Result<()> {
-    if message.author.bot {
-        return Ok(());
+fn parse_preview_command(input: &str) -> Option<Result<PreviewAlertKind>> {
+    let mut parts = input.split_whitespace();
+    let command = parts.next()?.to_ascii_lowercase();
+    if command != PREVIEW_COMMAND_PRIMARY && command != PREVIEW_COMMAND_ALIAS {
+        return None;
     }
 
-    let Some(parsed) = parse_notification_role_command(&message.content) else {
-        return Ok(());
+    let kind = match parts.next().map(|s| s.to_ascii_lowercase()) {
+        None => PreviewAlertKind::WarningDay4,
+        Some(value) if value == "4" || value == "day4" || value == "warning" => {
+            PreviewAlertKind::WarningDay4
+        }
+        Some(value) if value == "7" || value == "day7" || value == "escalation" => {
+            PreviewAlertKind::EscalationDay7
+        }
+        _ => {
+            return Some(Err(anyhow::anyhow!(
+                "Usage: `{PREVIEW_COMMAND_PRIMARY} [4|7|warning|escalation]`"
+            )));
+        }
     };
 
-    let action = match parsed {
-        Ok(action) => action,
+    if parts.next().is_some() {
+        return Some(Err(anyhow::anyhow!(
+            "Usage: `{PREVIEW_COMMAND_PRIMARY} [4|7|warning|escalation]`"
+        )));
+    }
+
+    Some(Ok(kind))
+}
+
+async fn member_is_admin_in_guild(
+    ctx: &DiscordContext,
+    guild_id: GuildId,
+    member: &Member,
+    user_id: UserId,
+) -> Result<bool> {
+    let roles = guild_id.roles(&ctx.http).await?;
+    if member.roles.iter().any(|role_id| {
+        roles
+            .get(role_id)
+            .map(|role| role.permissions.administrator())
+            .unwrap_or(false)
+    }) {
+        return Ok(true);
+    }
+
+    let partial_guild = guild_id.to_partial_guild(&ctx.http).await?;
+    Ok(partial_guild.owner_id == user_id)
+}
+
+fn build_alert_embed(
+    plain_name: &str,
+    cycle_started_at: chrono::DateTime<chrono::Utc>,
+    threshold_days: i32,
+    elapsed_days: i64,
+    discord_user_id: i64,
+    label: &str,
+) -> CreateEmbed {
+    let joined_ts = cycle_started_at.timestamp();
+    let header = if label.eq_ignore_ascii_case("ESCALATION") {
+        "Recruit Promotion Escalation"
+    } else {
+        "Recruit Promotion Reminder"
+    };
+    let color = if label.eq_ignore_ascii_case("ESCALATION") {
+        0xED4245
+    } else {
+        0xFEE75C
+    };
+
+    CreateEmbed::new()
+        .title(format!("{header} (Day {threshold_days})"))
+        .color(color)
+        .field("Name", format!("`{plain_name}`"), true)
+        .field("Days as Recruit", format!("`{elapsed_days}`"), true)
+        .field(
+            "Joined Guild (Wynncraft)",
+            format!("<t:{joined_ts}:F> (<t:{joined_ts}:R>)"),
+            false,
+        )
+        .field("Discord User ID", format!("`{discord_user_id}`"), false)
+        .field(
+            "Triage",
+            format!(
+                "{REACTION_RESOLVED_MUTE} resolved+mute  {REACTION_MUTE} mute  {REACTION_DISMISS} dismiss"
+            ),
+            false,
+        )
+}
+
+async fn handle_preview_alert_command(
+    ctx: &DiscordContext,
+    _state: &MonitorState,
+    message: &Message,
+) -> Result<bool> {
+    if message.author.bot {
+        return Ok(false);
+    }
+
+    let Some(parsed) = parse_preview_command(&message.content) else {
+        return Ok(false);
+    };
+
+    let kind = match parsed {
+        Ok(kind) => kind,
         Err(usage_error) => {
             message
                 .channel_id
                 .say(&ctx.http, usage_error.to_string())
                 .await?;
-            return Ok(());
+            return Ok(true);
         }
     };
 
@@ -1108,7 +1241,96 @@ async fn handle_notification_role_command(
                 "This command can only be used inside a server channel.",
             )
             .await?;
-        return Ok(());
+        return Ok(true);
+    };
+
+    let member = guild_id.member(&ctx.http, message.author.id).await?;
+    if !member_is_admin_in_guild(ctx, guild_id, &member, message.author.id).await? {
+        message
+            .channel_id
+            .say(
+                &ctx.http,
+                "This command is admin-only (`Administrator` permission required).",
+            )
+            .await?;
+        return Ok(true);
+    }
+
+    let preview_name = message
+        .author
+        .global_name
+        .as_deref()
+        .unwrap_or(message.author.name.as_str())
+        .replace('@', "(at)");
+    let cycle_started_at = chrono::Utc::now() - chrono::Duration::days(kind.elapsed_days());
+    let preview_user_id = message.author.id.get() as i64;
+    let embed = build_alert_embed(
+        &preview_name,
+        cycle_started_at,
+        kind.threshold_days(),
+        kind.elapsed_days(),
+        preview_user_id,
+        kind.label(),
+    );
+
+    let sent = message
+        .channel_id
+        .send_message(
+            &ctx.http,
+            CreateMessage::new()
+                .content("_Preview only: no DB write, no role ping._")
+                .embed(embed),
+        )
+        .await?;
+
+    for emoji in [REACTION_RESOLVED_MUTE, REACTION_MUTE, REACTION_DISMISS] {
+        if let Err(e) = sent
+            .react(&ctx.http, ReactionType::Unicode(emoji.to_string()))
+            .await
+        {
+            tracing::warn!(
+                "Failed to add reaction {emoji} to preview alert {}: {e}",
+                sent.id
+            );
+        }
+    }
+
+    Ok(true)
+}
+
+async fn handle_notification_role_command(
+    ctx: &DiscordContext,
+    state: &MonitorState,
+    message: &Message,
+) -> Result<bool> {
+    if message.author.bot {
+        return Ok(false);
+    }
+
+    let Some(parsed) = parse_notification_role_command(&message.content) else {
+        return Ok(false);
+    };
+
+    let action = match parsed {
+        Ok(action) => action,
+        Err(usage_error) => {
+            message
+                .channel_id
+                .say(&ctx.http, usage_error.to_string())
+                .await?;
+            return Ok(true);
+        }
+    };
+
+    let Some(guild_id) = message.guild_id else {
+        message
+            .channel_id
+            .say(
+                &ctx.http,
+                "This command can only be used inside a server channel.",
+            )
+            .await?;
+        return Ok(true);
     };
 
     let Some(role_id) = state.cfg.reminder_notify_role_id else {
@@ -1119,7 +1341,7 @@ async fn handle_notification_role_command(
                 "Reminder role signup is disabled right now (DISCORD_REMINDER_NOTIFY_ROLE_ID is unset).",
             )
             .await?;
-        return Ok(());
+        return Ok(true);
     };
 
     let member = guild_id.member(&ctx.http, message.author.id).await?;
@@ -1211,7 +1433,7 @@ async fn handle_notification_role_command(
     };
 
     message.channel_id.say(&ctx.http, response).await?;
-    Ok(())
+    Ok(true)
 }
 
 async fn handle_alert_reaction(
@@ -1489,35 +1711,14 @@ async fn maybe_send_threshold_alert(
         .or(discord_display_name)
         .map(|name| name.replace('@', "(at)"))
         .unwrap_or_else(|| format!("discord-user-{discord_user_id}"));
-    let joined_ts = cycle_started_at.timestamp();
-    let header = if label.eq_ignore_ascii_case("ESCALATION") {
-        "Recruit Promotion Escalation"
-    } else {
-        "Recruit Promotion Reminder"
-    };
-    let color = if label.eq_ignore_ascii_case("ESCALATION") {
-        0xED4245
-    } else {
-        0xFEE75C
-    };
-    let embed = CreateEmbed::new()
-        .title(format!("{header} (Day {threshold_days})"))
-        .color(color)
-        .field("Name", format!("`{plain_name}`"), true)
-        .field("Days as Recruit", format!("`{elapsed_days}`"), true)
-        .field(
-            "Joined Guild (Wynncraft)",
-            format!("<t:{joined_ts}:F> (<t:{joined_ts}:R>)"),
-            false,
-        )
-        .field("Discord User ID", format!("`{discord_user_id}`"), false)
-        .field(
-            "Triage",
-            format!(
-                "{REACTION_RESOLVED_MUTE} resolved+mute  {REACTION_MUTE} mute  {REACTION_DISMISS} dismiss"
-            ),
-            false,
-        );
+    let embed = build_alert_embed(
+        &plain_name,
+        cycle_started_at,
+        threshold_days,
+        elapsed_days,
+        discord_user_id,
+        label,
+    );
 
     let mut outbound = CreateMessage::new().embed(embed);
     if threshold_days == 4 {
