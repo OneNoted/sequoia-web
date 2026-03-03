@@ -10,8 +10,8 @@ use anyhow::{Context, Result};
 use reqwest::Client as HttpClient;
 use serde::Deserialize;
 use serenity::all::{
-    ChannelId, CreateMessage, EventHandler, GatewayIntents, GuildId, GuildMemberUpdateEvent,
-    Member, Ready, RoleId, User, UserId,
+    ChannelId, CreateEmbed, CreateMessage, EventHandler, GatewayIntents, GuildId,
+    GuildMemberUpdateEvent, Member, Reaction, ReactionType, Ready, RoleId, User, UserId,
 };
 use serenity::async_trait;
 use serenity::prelude::{Client, Context as DiscordContext};
@@ -22,6 +22,9 @@ const HOURS_BEFORE_ESCALATION: i64 = 168;
 const ADVISORY_LOCK_KEY: i64 = 913_221_004;
 const WYNNCRAFT_API: &str = "https://api.wynncraft.com/v3";
 const DEFAULT_WYNN_GUILD_NAME: &str = "Sequoia";
+const REACTION_RESOLVED_MUTE: &str = "✅";
+const REACTION_MUTE: &str = "🤐";
+const REACTION_DISMISS: &str = "❌";
 
 #[derive(Clone)]
 struct MonitorConfig {
@@ -191,6 +194,12 @@ impl EventHandler for MonitorHandler {
             tracing::warn!("Failed to process guild_member_removal: {e}");
         }
     }
+
+    async fn reaction_add(&self, ctx: DiscordContext, reaction: Reaction) {
+        if let Err(e) = handle_alert_reaction(&ctx, &self.state, reaction).await {
+            tracing::warn!("Failed to process reaction_add: {e}");
+        }
+    }
 }
 
 #[tokio::main]
@@ -225,7 +234,9 @@ async fn main() -> Result<()> {
             .context("Failed to build HTTP client")?,
     });
 
-    let intents = GatewayIntents::GUILDS | GatewayIntents::GUILD_MEMBERS;
+    let intents = GatewayIntents::GUILDS
+        | GatewayIntents::GUILD_MEMBERS
+        | GatewayIntents::GUILD_MESSAGE_REACTIONS;
 
     let mut client = Client::builder(cfg.token, intents)
         .event_handler(MonitorHandler {
@@ -319,6 +330,36 @@ async fn ensure_monitor_schema(db: &PgPool) -> Result<()> {
             message_id BIGINT NOT NULL,
             sent_at TIMESTAMPTZ NOT NULL DEFAULT now(),
             UNIQUE (source_guild_id, discord_user_id, cycle_started_at, threshold_days)
+        )
+        "#,
+    )
+    .execute(db)
+    .await?;
+
+    sqlx::query(
+        "ALTER TABLE recruit_alert_events ADD COLUMN IF NOT EXISTS action_status TEXT NOT NULL DEFAULT 'open'",
+    )
+    .execute(db)
+    .await?;
+    sqlx::query(
+        "ALTER TABLE recruit_alert_events ADD COLUMN IF NOT EXISTS action_by_user_id BIGINT",
+    )
+    .execute(db)
+    .await?;
+    sqlx::query("ALTER TABLE recruit_alert_events ADD COLUMN IF NOT EXISTS action_at TIMESTAMPTZ")
+        .execute(db)
+        .await?;
+
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS recruit_alert_suppressions (
+            source_guild_id BIGINT NOT NULL,
+            discord_user_id BIGINT NOT NULL,
+            cycle_started_at TIMESTAMPTZ NOT NULL,
+            mode TEXT NOT NULL CHECK (mode IN ('resolved_muted', 'muted')),
+            set_by_user_id BIGINT NOT NULL,
+            set_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            PRIMARY KEY (source_guild_id, discord_user_id, cycle_started_at)
         )
         "#,
     )
@@ -645,61 +686,66 @@ async fn upsert_member_state(
         .map(|rank| !rank.eq_ignore_ascii_case("recruit"))
         .unwrap_or(false);
 
-    let display_name = discord_display_name_hint
-        .map(ToOwned::to_owned)
-        .or(existing.as_ref().and_then(|r| r.discord_display_name.clone()));
+    let display_name = discord_display_name_hint.map(ToOwned::to_owned).or(existing
+        .as_ref()
+        .and_then(|r| r.discord_display_name.clone()));
 
-    let (new_state, recruit_since, wynn_username, discord_display_name, promoted_at, promoted_role_id) =
-        if let Some(role_id) = promoted_role {
-            (
-                "promoted".to_string(),
-                existing
-                    .as_ref()
-                    .and_then(|r| r.recruit_since)
-                    .or(recruit_since_hint),
-                existing.as_ref().and_then(|r| r.wynn_username.clone()),
-                display_name,
-                Some(now),
-                Some(role_id.get() as i64),
-            )
-        } else if ingame_promoted {
-            (
-                "promoted".to_string(),
-                existing
-                    .as_ref()
-                    .and_then(|r| r.recruit_since)
-                    .or(recruit_since_hint),
-                wynn_username_hint
-                    .map(ToOwned::to_owned)
-                    .or(existing.as_ref().and_then(|r| r.wynn_username.clone())),
-                display_name,
-                Some(now),
-                None::<i64>,
-            )
-        } else if has_recruit {
-            let recruit_since =
-                recruit_since_hint.or(existing.as_ref().and_then(|r| r.recruit_since));
-            let wynn_username = wynn_username_hint
+    let (
+        new_state,
+        recruit_since,
+        wynn_username,
+        discord_display_name,
+        promoted_at,
+        promoted_role_id,
+    ) = if let Some(role_id) = promoted_role {
+        (
+            "promoted".to_string(),
+            existing
+                .as_ref()
+                .and_then(|r| r.recruit_since)
+                .or(recruit_since_hint),
+            existing.as_ref().and_then(|r| r.wynn_username.clone()),
+            display_name,
+            Some(now),
+            Some(role_id.get() as i64),
+        )
+    } else if ingame_promoted {
+        (
+            "promoted".to_string(),
+            existing
+                .as_ref()
+                .and_then(|r| r.recruit_since)
+                .or(recruit_since_hint),
+            wynn_username_hint
                 .map(ToOwned::to_owned)
-                .or(existing.as_ref().and_then(|r| r.wynn_username.clone()));
-            (
-                "recruit".to_string(),
-                recruit_since,
-                wynn_username,
-                display_name,
-                None,
-                None::<i64>,
-            )
-        } else {
-            (
-                "other".to_string(),
-                existing.as_ref().and_then(|r| r.recruit_since),
-                existing.as_ref().and_then(|r| r.wynn_username.clone()),
-                display_name,
-                None,
-                None::<i64>,
-            )
-        };
+                .or(existing.as_ref().and_then(|r| r.wynn_username.clone())),
+            display_name,
+            Some(now),
+            None::<i64>,
+        )
+    } else if has_recruit {
+        let recruit_since = recruit_since_hint.or(existing.as_ref().and_then(|r| r.recruit_since));
+        let wynn_username = wynn_username_hint
+            .map(ToOwned::to_owned)
+            .or(existing.as_ref().and_then(|r| r.wynn_username.clone()));
+        (
+            "recruit".to_string(),
+            recruit_since,
+            wynn_username,
+            display_name,
+            None,
+            None::<i64>,
+        )
+    } else {
+        (
+            "other".to_string(),
+            existing.as_ref().and_then(|r| r.recruit_since),
+            existing.as_ref().and_then(|r| r.wynn_username.clone()),
+            display_name,
+            None,
+            None::<i64>,
+        )
+    };
 
     sqlx::query(
         r#"
@@ -910,6 +956,187 @@ struct RecruitAlertCandidate {
     discord_display_name: Option<String>,
 }
 
+#[derive(sqlx::FromRow)]
+struct AlertMessageRow {
+    source_guild_id: i64,
+    discord_user_id: i64,
+    cycle_started_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum AlertReactionAction {
+    ResolvedMuted,
+    Muted,
+    Dismissed,
+}
+
+impl AlertReactionAction {
+    fn from_emoji(emoji: &ReactionType) -> Option<Self> {
+        match emoji {
+            ReactionType::Unicode(value) if value == REACTION_RESOLVED_MUTE => {
+                Some(Self::ResolvedMuted)
+            }
+            ReactionType::Unicode(value) if value == REACTION_MUTE => Some(Self::Muted),
+            ReactionType::Unicode(value) if value == REACTION_DISMISS => Some(Self::Dismissed),
+            _ => None,
+        }
+    }
+
+    fn db_status(self) -> &'static str {
+        match self {
+            Self::ResolvedMuted => "resolved_muted",
+            Self::Muted => "muted",
+            Self::Dismissed => "dismissed",
+        }
+    }
+
+    fn suppression_mode(self) -> Option<&'static str> {
+        match self {
+            Self::ResolvedMuted => Some("resolved_muted"),
+            Self::Muted => Some("muted"),
+            Self::Dismissed => None,
+        }
+    }
+}
+
+async fn handle_alert_reaction(
+    ctx: &DiscordContext,
+    state: &MonitorState,
+    reaction: Reaction,
+) -> Result<()> {
+    let Some(action) = AlertReactionAction::from_emoji(&reaction.emoji) else {
+        return Ok(());
+    };
+    let Some(actor_id) = reaction.user_id else {
+        return Ok(());
+    };
+
+    let actor = reaction.user(&ctx.http).await?;
+    if actor.bot {
+        return Ok(());
+    }
+
+    let channel_id = reaction.channel_id.get() as i64;
+    let message_id = reaction.message_id.get() as i64;
+    let now = chrono::Utc::now();
+
+    let event: Option<AlertMessageRow> = sqlx::query_as(
+        r#"
+        SELECT source_guild_id, discord_user_id, cycle_started_at
+        FROM recruit_alert_events
+        WHERE channel_id = $1
+          AND message_id = $2
+        LIMIT 1
+        "#,
+    )
+    .bind(channel_id)
+    .bind(message_id)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let Some(event) = event else {
+        return Ok(());
+    };
+
+    if let Some(mode) = action.suppression_mode() {
+        sqlx::query(
+            r#"
+            INSERT INTO recruit_alert_suppressions (
+                source_guild_id,
+                discord_user_id,
+                cycle_started_at,
+                mode,
+                set_by_user_id,
+                set_at
+            )
+            VALUES ($1, $2, $3, $4, $5, $6)
+            ON CONFLICT (source_guild_id, discord_user_id, cycle_started_at)
+            DO UPDATE SET
+                mode = EXCLUDED.mode,
+                set_by_user_id = EXCLUDED.set_by_user_id,
+                set_at = EXCLUDED.set_at
+            "#,
+        )
+        .bind(event.source_guild_id)
+        .bind(event.discord_user_id)
+        .bind(event.cycle_started_at)
+        .bind(mode)
+        .bind(actor_id.get() as i64)
+        .bind(now)
+        .execute(&state.db)
+        .await?;
+    } else {
+        sqlx::query(
+            r#"
+            DELETE FROM recruit_alert_suppressions
+            WHERE source_guild_id = $1
+              AND discord_user_id = $2
+              AND cycle_started_at = $3
+            "#,
+        )
+        .bind(event.source_guild_id)
+        .bind(event.discord_user_id)
+        .bind(event.cycle_started_at)
+        .execute(&state.db)
+        .await?;
+    }
+
+    sqlx::query(
+        r#"
+        UPDATE recruit_alert_events
+        SET action_status = $3,
+            action_by_user_id = $4,
+            action_at = $5
+        WHERE channel_id = $1
+          AND message_id = $2
+        "#,
+    )
+    .bind(channel_id)
+    .bind(message_id)
+    .bind(action.db_status())
+    .bind(actor_id.get() as i64)
+    .bind(now)
+    .execute(&state.db)
+    .await?;
+
+    tracing::info!(
+        "Alert triaged: guild={} user={} cycle={} action={} by={}",
+        event.source_guild_id,
+        event.discord_user_id,
+        event.cycle_started_at,
+        action.db_status(),
+        actor_id
+    );
+
+    Ok(())
+}
+
+async fn is_alert_cycle_suppressed(
+    db: &PgPool,
+    source_guild_id: i64,
+    discord_user_id: i64,
+    cycle_started_at: chrono::DateTime<chrono::Utc>,
+) -> Result<bool> {
+    let suppressed: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS(
+            SELECT 1
+            FROM recruit_alert_suppressions
+            WHERE source_guild_id = $1
+              AND discord_user_id = $2
+              AND cycle_started_at = $3
+        )
+        "#,
+    )
+    .bind(source_guild_id)
+    .bind(discord_user_id)
+    .bind(cycle_started_at)
+    .fetch_one(db)
+    .await?;
+
+    Ok(suppressed)
+}
+
 async fn scan_and_send_alerts(http: &serenity::http::Http, state: &MonitorState) -> Result<()> {
     let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
         .bind(ADVISORY_LOCK_KEY)
@@ -953,6 +1180,17 @@ async fn scan_and_send_alerts_inner(
     let now = chrono::Utc::now();
 
     for candidate in candidates {
+        if is_alert_cycle_suppressed(
+            &state.db,
+            source_guild_id,
+            candidate.discord_user_id,
+            candidate.recruit_since,
+        )
+        .await?
+        {
+            continue;
+        }
+
         let elapsed = now.signed_duration_since(candidate.recruit_since);
 
         if elapsed.num_hours() >= HOURS_BEFORE_WARNING {
@@ -1039,18 +1277,46 @@ async fn maybe_send_threshold_alert(
     } else {
         "Recruit Promotion Reminder"
     };
-    let content = format!(
-        "**{header} (Day {threshold_days})**\n\
-Name: `{plain_name}`\n\
-Days as Recruit: `{elapsed_days}`\n\
-Joined Guild (Wynncraft): <t:{joined_ts}:F> (<t:{joined_ts}:R>)\n\
-Discord User ID: `{discord_user_id}`"
-    );
+    let color = if label.eq_ignore_ascii_case("ESCALATION") {
+        0xED4245
+    } else {
+        0xFEE75C
+    };
+    let embed = CreateEmbed::new()
+        .title(format!("{header} (Day {threshold_days})"))
+        .color(color)
+        .field("Name", format!("`{plain_name}`"), true)
+        .field("Days as Recruit", format!("`{elapsed_days}`"), true)
+        .field(
+            "Joined Guild (Wynncraft)",
+            format!("<t:{joined_ts}:F> (<t:{joined_ts}:R>)"),
+            false,
+        )
+        .field("Discord User ID", format!("`{discord_user_id}`"), false)
+        .field(
+            "Triage",
+            format!(
+                "{REACTION_RESOLVED_MUTE} resolved+mute  {REACTION_MUTE} mute  {REACTION_DISMISS} dismiss"
+            ),
+            false,
+        );
 
     let message = channel_id
-        .send_message(http, CreateMessage::new().content(content))
+        .send_message(http, CreateMessage::new().embed(embed))
         .await
         .with_context(|| format!("failed to send {label} alert"))?;
+
+    for emoji in [REACTION_RESOLVED_MUTE, REACTION_MUTE, REACTION_DISMISS] {
+        if let Err(e) = message
+            .react(http, ReactionType::Unicode(emoji.to_string()))
+            .await
+        {
+            tracing::warn!(
+                "Failed to add reaction {emoji} to alert {}: {e}",
+                message.id
+            );
+        }
+    }
 
     sqlx::query(
         r#"
