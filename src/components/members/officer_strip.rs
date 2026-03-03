@@ -137,10 +137,13 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let raf_id_loop = raf_id.clone();
         let last_ts = Rc::new(Cell::new(None::<f64>));
         let last_ts_loop = last_ts.clone();
+        let last_measure_ts = Rc::new(Cell::new(-1000.0_f64));
 
         let pos_auto = pos.clone();
         let dragging_auto = dragging.clone();
         let half_auto = half_width_px.clone();
+        let recalc_half_width_auto = recalc_half_width.clone();
+        let last_measure_ts_loop = last_measure_ts.clone();
         let apply_auto = apply.clone();
         let visible_auto = is_visible.clone();
         let window_for_loop = window.clone();
@@ -153,6 +156,21 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
                 None => 16.0,
             };
             last_ts_loop.set(Some(ts));
+
+            // Re-measure occasionally to pick up async content/font/layout changes
+            // without forcing layout reads every frame.
+            let needs_remeasure =
+                half_auto.get() <= 0.0 || (ts - last_measure_ts_loop.get()) >= 800.0;
+            if needs_remeasure {
+                (recalc_half_width_auto.as_ref())();
+                last_measure_ts_loop.set(ts);
+                let half = half_auto.get();
+                if half > 0.0 {
+                    let p = wrap_position(pos_auto.get(), half);
+                    pos_auto.set(p);
+                    apply_auto(p);
+                }
+            }
 
             if !dragging_auto.get() && visible_auto.get() {
                 let half = half_auto.get();
@@ -185,6 +203,7 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let apply_resize = apply.clone();
         let dpr_resize = dpr.clone();
         let last_ts_resize = last_ts.clone();
+        let last_measure_ts_resize = last_measure_ts.clone();
         let window_resize = window.clone();
         let on_resize = Closure::<dyn Fn()>::new(move || {
             dpr_resize.set(window_resize.device_pixel_ratio().max(1.0));
@@ -197,6 +216,7 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
             }
             // Reset timers so we don't apply oversized deltas after a resize.
             last_ts_resize.set(None);
+            last_measure_ts_resize.set(-1000.0);
         });
         let _ =
             window.add_event_listener_with_callback("resize", on_resize.as_ref().unchecked_ref());
