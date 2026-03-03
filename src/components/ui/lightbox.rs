@@ -11,7 +11,6 @@ use crate::app::LightboxIndex;
 pub struct GalleryImage {
     pub src: &'static str,
     pub title: &'static str,
-    pub description: &'static str,
 }
 
 /// Full-screen lightbox overlay with keyboard + swipe navigation.
@@ -154,7 +153,6 @@ pub fn Lightbox(images: &'static [GalleryImage]) -> impl IntoView {
                                 />
                                 <div class="mt-4 px-4">
                                     <h3 class="font-display text-gold text-base tracking-wide uppercase">{img.title}</h3>
-                                    <p class="text-text-secondary text-base mt-1">{img.description}</p>
                                 </div>
                             }
                         })

@@ -13,72 +13,58 @@ pub static GALLERY_IMAGES: &[GalleryImage] = &[
     GalleryImage {
         src: "/images/fruma_banner.avif",
         title: "Fruma Banner",
-        description: "Guild event artwork — the Fruma expedition.",
     },
     GalleryImage {
         src: "/images/nol_banner.avif",
         title: "NoL Banner",
-        description: "Nexus of Light guild raid art.",
     },
     GalleryImage {
         src: "/images/nol_chibi_rush_all.avif",
         title: "NoL Rush",
-        description: "Nexus of Light chibi raid rush — all hands on deck.",
     },
     GalleryImage {
         src: "/images/spirits_propaganda_chibis.avif",
         title: "Spirits Propaganda",
-        description: "Festival of the Spirits chibi propaganda poster.",
     },
     GalleryImage {
         src: "/images/cozy_aspec.avif",
         title: "Cozy Aspec",
-        description: "Cozy community art piece.",
     },
     GalleryImage {
         src: "/images/nolers2.avif",
         title: "Nolers II",
-        description: "Community art — Nolers series.",
     },
     GalleryImage {
         src: "/images/nolers3.avif",
         title: "Nolers III",
-        description: "Community art — Nolers series continued.",
     },
     GalleryImage {
         src: "/images/tcc_gloating_rights.avif",
         title: "TCC Gloating Rights",
-        description: "The Canyon Colossus — earned bragging rights.",
     },
     GalleryImage {
         src: "/images/anni_march_page.avif",
         title: "Anniversary — March",
-        description: "Guild anniversary comic page.",
     },
     GalleryImage {
         src: "/images/anni_april_page.avif",
         title: "Anniversary — April",
-        description: "Guild anniversary comic page.",
     },
     GalleryImage {
         src: "/images/anni_june_page.avif",
         title: "Anniversary — June",
-        description: "Guild anniversary comic page.",
     },
     GalleryImage {
         src: "/images/anni_july_page.avif",
         title: "Anniversary — July",
-        description: "Guild anniversary comic page.",
     },
     GalleryImage {
         src: "/images/anni_oct_1_page.avif",
         title: "Anniversary — October",
-        description: "Guild anniversary comic page.",
     },
     GalleryImage {
         src: "/images/anni_nov_page.avif",
         title: "Anniversary — November",
-        description: "Guild anniversary comic page.",
     },
 ];
 
@@ -554,7 +540,6 @@ pub fn Exhibition() -> impl IntoView {
                                                         />
                                                         <div class="exhibition-caption">
                                                             <span class="exhibition-caption-title">{img.title}</span>
-                                                            <span class="exhibition-caption-desc">{img.description}</span>
                                                         </div>
                                                     </div>
                                                 }
@@ -667,7 +652,6 @@ pub fn Exhibition() -> impl IntoView {
                                                 />
                                                 <div class="exhibition-caption">
                                                     <span class="exhibition-caption-title">{img.title}</span>
-                                                    <span class="exhibition-caption-desc">{img.description}</span>
                                                 </div>
                                             </div>
                                         }
@@ -705,7 +689,6 @@ pub fn Exhibition() -> impl IntoView {
                                         />
                                         <div class="exhibition-caption">
                                             <span class="exhibition-caption-title">{img.title}</span>
-                                            <span class="exhibition-caption-desc">{img.description}</span>
                                         </div>
                                     </div>
                                 }
