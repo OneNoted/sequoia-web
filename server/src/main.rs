@@ -24,7 +24,9 @@ async fn main() {
     let config = Config::from_env();
 
     let db = PgPoolOptions::new()
-        .max_connections(5)
+        .max_connections(config.database_max_connections)
+        .min_connections(config.database_min_connections)
+        .acquire_timeout(std::time::Duration::from_secs(10))
         .connect(&config.database_url)
         .await
         .expect("Failed to connect to database");

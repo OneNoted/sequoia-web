@@ -14,6 +14,8 @@ impl Environment {
 
 pub struct Config {
     pub database_url: String,
+    pub database_max_connections: u32,
+    pub database_min_connections: u32,
     pub port: u16,
     pub client_dist_dir: String,
     pub guild_poll_interval_secs: u64,
@@ -42,6 +44,8 @@ impl Config {
         Self {
             database_url: env::var("DATABASE_URL")
                 .unwrap_or_else(|_| "postgres://sequoia:sequoia@localhost:5432/sequoia_web".into()),
+            database_max_connections: parse_u32_env("DATABASE_MAX_CONNECTIONS", 20, 1),
+            database_min_connections: parse_u32_env("DATABASE_MIN_CONNECTIONS", 5, 0),
             port: env::var("PORT")
                 .ok()
                 .and_then(|p| p.parse().ok())
@@ -76,6 +80,14 @@ impl Config {
             frontend_url,
             environment,
         }
+        .normalized()
+    }
+
+    fn normalized(mut self) -> Self {
+        if self.database_min_connections > self.database_max_connections {
+            self.database_min_connections = self.database_max_connections;
+        }
+        self
     }
 }
 

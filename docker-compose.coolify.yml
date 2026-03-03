@@ -4,19 +4,21 @@ services:
       context: .
       dockerfile: Dockerfile
     depends_on:
-      sequoia-web-db:
+      db:
         condition: service_healthy
     environment:
       - SERVICE_URL_WEB_3000
       - ENVIRONMENT=production
-      - DATABASE_URL=postgres://$SERVICE_USER_WEBDB:$SERVICE_PASSWORD_WEBDB@sequoia-web-db:5432/sequoia_web
-      - GUILD_POLL_INTERVAL_SECS=900
-      - PLAYER_FULL_SWEEP_INTERVAL_SECS=3600
+      - DATABASE_URL=postgres://$SERVICE_USER_DB:$SERVICE_PASSWORD_DB@db:5432/sequoia_web
+      - DATABASE_MAX_CONNECTIONS=${DATABASE_MAX_CONNECTIONS:-20}
+      - DATABASE_MIN_CONNECTIONS=${DATABASE_MIN_CONNECTIONS:-5}
+      - GUILD_POLL_INTERVAL_SECS=${GUILD_POLL_INTERVAL_SECS:-300}
+      - PLAYER_FULL_SWEEP_INTERVAL_SECS=${PLAYER_FULL_SWEEP_INTERVAL_SECS:-1800}
       - SCRAPE_TIMEZONE=Europe/Stockholm
-      - PLAYER_SUCCESSES_PER_MINUTE=30
-      - PLAYER_ATTEMPTS_PER_MINUTE=45
-      - PLAYER_MAX_CONCURRENCY=8
-      - PLAYER_MAX_RETRIES=2
+      - PLAYER_SUCCESSES_PER_MINUTE=${PLAYER_SUCCESSES_PER_MINUTE:-90}
+      - PLAYER_ATTEMPTS_PER_MINUTE=${PLAYER_ATTEMPTS_PER_MINUTE:-135}
+      - PLAYER_MAX_CONCURRENCY=${PLAYER_MAX_CONCURRENCY:-20}
+      - PLAYER_MAX_RETRIES=${PLAYER_MAX_RETRIES:-2}
       - RETENTION_DAYS=90
       - RETENTION_HOUR_LOCAL=0
       - RETENTION_MINUTE_LOCAL=5
@@ -39,18 +41,18 @@ services:
       context: .
       dockerfile: Dockerfile.bot
     depends_on:
-      app-db:
+      db:
         condition: service_healthy
     environment:
       - DISCORD_BOT_TOKEN=${DISCORD_BOT_TOKEN:?DISCORD_BOT_TOKEN is required}
-      - BOT_DATABASE_URL=postgres://$SERVICE_USER_APPDB:$SERVICE_PASSWORD_APPDB@app-db:5432/sequoia_app
+      - BOT_DATABASE_URL=postgres://$SERVICE_USER_DB:$SERVICE_PASSWORD_DB@db:5432/sequoia_web
       - DISCORD_SOURCE_GUILD_ID=${DISCORD_SOURCE_GUILD_ID:?DISCORD_SOURCE_GUILD_ID is required}
       - DISCORD_RECRUIT_ROLE_ID=${DISCORD_RECRUIT_ROLE_ID:?DISCORD_RECRUIT_ROLE_ID is required}
       - DISCORD_PROMOTED_ROLE_IDS=${DISCORD_PROMOTED_ROLE_IDS:?DISCORD_PROMOTED_ROLE_IDS is required}
       - DISCORD_WARNING_CHANNEL_ID=${DISCORD_WARNING_CHANNEL_ID:?DISCORD_WARNING_CHANNEL_ID is required}
       - DISCORD_ESCALATION_CHANNEL_ID=${DISCORD_ESCALATION_CHANNEL_ID:?DISCORD_ESCALATION_CHANNEL_ID is required}
-      - RECRUIT_SCAN_INTERVAL_SECS=3600
-      - RECRUIT_FULL_SYNC_INTERVAL_SECS=900
+      - RECRUIT_SCAN_INTERVAL_SECS=${RECRUIT_SCAN_INTERVAL_SECS:-900}
+      - RECRUIT_FULL_SYNC_INTERVAL_SECS=${RECRUIT_FULL_SYNC_INTERVAL_SECS:-300}
       - BOT_ENABLE_LEGACY_COMMANDS=false
       - RUST_LOG=sequoia_discord_bot=info,serenity=info
     restart: unless-stopped
@@ -61,29 +63,14 @@ services:
       retries: 5
       start_period: 30s
 
-  sequoia-web-db:
+  db:
     image: postgres:17-alpine
     environment:
-      - POSTGRES_USER=$SERVICE_USER_WEBDB
-      - POSTGRES_PASSWORD=$SERVICE_PASSWORD_WEBDB
+      - POSTGRES_USER=$SERVICE_USER_DB
+      - POSTGRES_PASSWORD=$SERVICE_PASSWORD_DB
       - POSTGRES_DB=sequoia_web
     volumes:
-      - sequoia_web_db_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    restart: unless-stopped
-
-  app-db:
-    image: postgres:17-alpine
-    environment:
-      - POSTGRES_USER=$SERVICE_USER_APPDB
-      - POSTGRES_PASSWORD=$SERVICE_PASSWORD_APPDB
-      - POSTGRES_DB=sequoia_app
-    volumes:
-      - app_db_data:/var/lib/postgresql/data
+      - db_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 10s
@@ -92,5 +79,4 @@ services:
     restart: unless-stopped
 
 volumes:
-  sequoia_web_db_data:
-  app_db_data:
+  db_data:
