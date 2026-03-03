@@ -79,9 +79,15 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let drag_start_pos = Rc::new(Cell::new(0.0f64));
         let dpr = Rc::new(Cell::new(window.device_pixel_ratio().max(1.0)));
 
-        // Helper: get half-width (one copy's worth of content)
+        // Cached half-width (one copy's worth of content) to avoid per-frame layout reads.
         let track_hw = track.clone();
-        let half_width = move || track_hw.scroll_width() as f64 / 2.0;
+        let half_width_px = Rc::new(Cell::new(0.0f64));
+        let half_width_set = half_width_px.clone();
+        let recalc_half_width = Rc::new(move || {
+            let half = track_hw.scroll_width() as f64 / 2.0;
+            half_width_set.set(half.max(0.0));
+        });
+        (recalc_half_width.as_ref())();
 
         // Helper: apply position to track transform
         let track_apply = track.clone();
@@ -131,12 +137,10 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let raf_id_loop = raf_id.clone();
         let last_ts = Rc::new(Cell::new(None::<f64>));
         let last_ts_loop = last_ts.clone();
-        let last_step = Rc::new(Cell::new(None::<f64>));
-        let last_step_loop = last_step.clone();
 
         let pos_auto = pos.clone();
         let dragging_auto = dragging.clone();
-        let half_auto = half_width.clone();
+        let half_auto = half_width_px.clone();
         let apply_auto = apply.clone();
         let visible_auto = is_visible.clone();
         let window_for_loop = window.clone();
@@ -151,21 +155,12 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
             last_ts_loop.set(Some(ts));
 
             if !dragging_auto.get() && visible_auto.get() {
-                // Only step marquee movement around 30 FPS to cut per-frame CPU work.
-                let should_step = match last_step_loop.get() {
-                    Some(prev) => ts - prev >= 33.0,
-                    None => true,
-                };
-                if should_step {
-                    last_step_loop.set(Some(ts));
-                    let half = half_auto();
-                    if half > 0.0 {
-                        let step_dt_ms = frame_dt_ms.max(33.0).min(100.0);
-                        let delta = speed_px_per_sec * (step_dt_ms / 1000.0);
-                        let p = wrap_position(pos_auto.get() + delta, half);
-                        pos_auto.set(p);
-                        apply_auto(p);
-                    }
+                let half = half_auto.get();
+                if half > 0.0 {
+                    let delta = speed_px_per_sec * (frame_dt_ms / 1000.0);
+                    let p = wrap_position(pos_auto.get() + delta, half);
+                    pos_auto.set(p);
+                    apply_auto(p);
                 }
             }
 
@@ -185,22 +180,22 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
 
         // Keep position and pixel snapping coherent during viewport resizes.
         let pos_resize = pos.clone();
-        let half_resize = half_width.clone();
+        let half_resize = half_width_px.clone();
+        let recalc_half_width_resize = recalc_half_width.clone();
         let apply_resize = apply.clone();
         let dpr_resize = dpr.clone();
-        let last_step_resize = last_step.clone();
         let last_ts_resize = last_ts.clone();
         let window_resize = window.clone();
         let on_resize = Closure::<dyn Fn()>::new(move || {
             dpr_resize.set(window_resize.device_pixel_ratio().max(1.0));
-            let half = half_resize();
+            (recalc_half_width_resize.as_ref())();
+            let half = half_resize.get();
             if half > 0.0 {
                 let p = wrap_position(pos_resize.get(), half);
                 pos_resize.set(p);
                 apply_resize(p);
             }
             // Reset timers so we don't apply oversized deltas after a resize.
-            last_step_resize.set(None);
             last_ts_resize.set(None);
         });
         let _ =
@@ -212,9 +207,11 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let dx_md = drag_start_x.clone();
         let dp_md = drag_start_pos.clone();
         let pos_md = pos.clone();
+        let recalc_half_width_md = recalc_half_width.clone();
         let mousedown =
             Closure::<dyn Fn(web_sys::MouseEvent)>::new(move |e: web_sys::MouseEvent| {
                 e.prevent_default();
+                (recalc_half_width_md.as_ref())();
                 dragging_md.set(true);
                 dx_md.set(e.client_x());
                 dp_md.set(pos_md.get());
@@ -227,7 +224,7 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let dx_mm = drag_start_x.clone();
         let dp_mm = drag_start_pos.clone();
         let pos_mm = pos.clone();
-        let half_mm = half_width.clone();
+        let half_mm = half_width_px.clone();
         let apply_mm = apply.clone();
         let mousemove =
             Closure::<dyn Fn(web_sys::MouseEvent)>::new(move |e: web_sys::MouseEvent| {
@@ -235,7 +232,7 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
                     return;
                 }
                 let delta = e.client_x() - dx_mm.get();
-                let half = half_mm();
+                let half = half_mm.get();
                 let p = wrap_position(dp_mm.get() - delta as f64, half);
                 pos_mm.set(p);
                 apply_mm(p);
@@ -261,9 +258,11 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let dy_ts = drag_start_y.clone();
         let dp_ts = drag_start_pos.clone();
         let pos_ts = pos.clone();
+        let recalc_half_width_ts = recalc_half_width.clone();
         let touchstart =
             Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |e: web_sys::TouchEvent| {
                 if let Some(touch) = e.touches().get(0) {
+                    (recalc_half_width_ts.as_ref())();
                     dragging_ts.set(true);
                     dx_ts.set(touch.client_x());
                     dy_ts.set(touch.client_y());
@@ -279,7 +278,7 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let dy_tm = drag_start_y.clone();
         let dp_tm = drag_start_pos.clone();
         let pos_tm = pos.clone();
-        let half_tm = half_width.clone();
+        let half_tm = half_width_px.clone();
         let apply_tm = apply.clone();
         let touchmove =
             Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |e: web_sys::TouchEvent| {
@@ -293,7 +292,7 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
                     if delta_x.abs() > 4 && delta_x.abs() > delta_y.abs() {
                         e.prevent_default();
                     }
-                    let half = half_tm();
+                    let half = half_tm.get();
                     let p = wrap_position(dp_tm.get() - delta_x as f64, half);
                     pos_tm.set(p);
                     apply_tm(p);
@@ -325,14 +324,12 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let touchmove = SendWrapper::new(touchmove);
         let touchend = SendWrapper::new(touchend);
         let on_resize = SendWrapper::new(on_resize);
-        let last_step = SendWrapper::new(last_step);
 
         on_cleanup(move || {
             if let Some(id) = raf_id.get() {
                 let _ = window.cancel_animation_frame(id);
             }
             raf_loop.borrow_mut().take();
-            last_step.set(None);
 
             if let Some(obs) = observer.as_ref() {
                 obs.disconnect();
