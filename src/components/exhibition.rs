@@ -86,10 +86,6 @@ const N: usize = 14;
 const DURATION: f64 = 2.5;
 const FADE_RANGE: f64 = 0.15;
 const DRAG_THRESHOLD: f64 = 5.0;
-const COLLISION_PAD: f64 = 16.0;
-const FLING_VEL_SCALE: f64 = 5.0;
-const FLING_VEL_CAP: f64 = 15.0;
-const FLING_FRICTION: f64 = 0.88;
 
 struct FrameLayout {
     x_pct: f64,
@@ -293,107 +289,44 @@ static LAYOUTS: [FrameLayout; N] = [
     },
 ];
 
-/// After a frame is moved, push any overlapping frames apart,
-/// then clamp every frame so it stays fully inside the viewport.
-fn resolve_collisions(
-    dropped_idx: usize,
+/// Keep a dragged frame fully inside its parent container.
+fn clamp_frame_to_container(
+    idx: usize,
     frame_refs: [NodeRef<leptos::html::Div>; N],
     drag_offsets: [RwSignal<(f64, f64)>; N],
 ) {
-    let Some(dropped_el) = frame_refs[dropped_idx].get_untracked() else {
-        return;
-    };
-    let dropped_el: web_sys::Element = (*dropped_el).clone().into();
-    let dr = dropped_el.get_bounding_client_rect();
-
-    for i in 0..N {
-        if i == dropped_idx {
-            continue;
-        }
-        let Some(el) = frame_refs[i].get_untracked() else {
-            continue;
-        };
+    let container = frame_refs[idx].get_untracked().and_then(|el| {
         let el: web_sys::Element = (*el).clone().into();
-        let r = el.get_bounding_client_rect();
-
-        // AABB overlap amounts
-        let overlap_x = dr.right().min(r.right()) - dr.left().max(r.left());
-        let overlap_y = dr.bottom().min(r.bottom()) - dr.top().max(r.top());
-
-        if overlap_x <= 0.0 || overlap_y <= 0.0 {
-            continue;
-        }
-
-        // Push along the axis requiring minimum separation
-        let dcx = (dr.left() + dr.right()) / 2.0;
-        let dcy = (dr.top() + dr.bottom()) / 2.0;
-        let ocx = (r.left() + r.right()) / 2.0;
-        let ocy = (r.top() + r.bottom()) / 2.0;
-
-        let (px, py) = if overlap_x < overlap_y {
-            let dir = if ocx >= dcx { 1.0 } else { -1.0 };
-            (dir * (overlap_x + COLLISION_PAD), 0.0)
-        } else {
-            let dir = if ocy >= dcy { 1.0 } else { -1.0 };
-            (0.0, dir * (overlap_y + COLLISION_PAD))
-        };
-
-        drag_offsets[i].update(|(x, y)| {
-            *x += px;
-            *y += py;
-        });
-    }
-
-    // Clamp ALL frames (except the actively dragged one) inside the container
-    clamp_all_to_container(dropped_idx, frame_refs, drag_offsets);
-}
-
-/// Keep every non-active frame fully inside its parent container.
-fn clamp_all_to_container(
-    skip_idx: usize,
-    frame_refs: [NodeRef<leptos::html::Div>; N],
-    drag_offsets: [RwSignal<(f64, f64)>; N],
-) {
-    // Get the container rect from the parent of any frame
-    let container = (0..N).find_map(|i| {
-        frame_refs[i].get_untracked().and_then(|el| {
-            let el: web_sys::Element = (*el).clone().into();
-            el.parent_element()
-        })
+        el.parent_element()
     });
     let Some(container) = container else { return };
     let vr = container.get_bounding_client_rect();
 
-    for i in 0..N {
-        if i == skip_idx {
-            continue;
-        }
-        let Some(el) = frame_refs[i].get_untracked() else {
-            continue;
-        };
-        let el: web_sys::Element = (*el).clone().into();
-        let r = el.get_bounding_client_rect();
+    let Some(el) = frame_refs[idx].get_untracked() else {
+        return;
+    };
+    let el: web_sys::Element = (*el).clone().into();
+    let r = el.get_bounding_client_rect();
 
-        let mut dx = 0.0;
-        let mut dy = 0.0;
+    let mut dx = 0.0;
+    let mut dy = 0.0;
 
-        if r.left() < vr.left() {
-            dx = vr.left() - r.left();
-        } else if r.right() > vr.right() {
-            dx = vr.right() - r.right();
-        }
-        if r.top() < vr.top() {
-            dy = vr.top() - r.top();
-        } else if r.bottom() > vr.bottom() {
-            dy = vr.bottom() - r.bottom();
-        }
+    if r.left() < vr.left() {
+        dx = vr.left() - r.left();
+    } else if r.right() > vr.right() {
+        dx = vr.right() - r.right();
+    }
+    if r.top() < vr.top() {
+        dy = vr.top() - r.top();
+    } else if r.bottom() > vr.bottom() {
+        dy = vr.bottom() - r.bottom();
+    }
 
-        if dx != 0.0 || dy != 0.0 {
-            drag_offsets[i].update(|(x, y)| {
-                *x += dx;
-                *y += dy;
-            });
-        }
+    if dx != 0.0 || dy != 0.0 {
+        drag_offsets[idx].update(|(x, y)| {
+            *x += dx;
+            *y += dy;
+        });
     }
 }
 
@@ -418,10 +351,6 @@ pub fn Exhibition() -> impl IntoView {
     let ptr_origin = RwSignal::new((0.0_f64, 0.0_f64));
     let off_origin = RwSignal::new((0.0_f64, 0.0_f64));
     let did_move = RwSignal::new(false);
-    let last_ptr_time = RwSignal::new(0.0_f64);
-    let last_ptr_pos = RwSignal::new((0.0_f64, 0.0_f64));
-    let fling_vel = RwSignal::new((0.0_f64, 0.0_f64));
-    let inertia_idx = RwSignal::new(None::<usize>);
 
     // Detect mobile on mount + resize
     Effect::new(move |_| {
@@ -551,25 +480,7 @@ pub fn Exhibition() -> impl IntoView {
                         did_move.set(true);
                     }
                     drag_offsets[idx].set((ox + dx, oy + dy));
-                    resolve_collisions(idx, frame_refs, drag_offsets);
-
-                    // Track velocity for momentum fling
-                    let now = js_sys::Date::now();
-                    let cx = e.client_x() as f64;
-                    let cy = e.client_y() as f64;
-                    let lt = last_ptr_time.get_untracked();
-                    if lt > 0.0 {
-                        let dt = (now - lt).max(1.0);
-                        let (lx, ly) = last_ptr_pos.get_untracked();
-                        let ivx =
-                            ((cx - lx) / dt * FLING_VEL_SCALE).clamp(-FLING_VEL_CAP, FLING_VEL_CAP);
-                        let ivy =
-                            ((cy - ly) / dt * FLING_VEL_SCALE).clamp(-FLING_VEL_CAP, FLING_VEL_CAP);
-                        let (pvx, pvy) = fling_vel.get_untracked();
-                        fling_vel.set((pvx * 0.4 + ivx * 0.6, pvy * 0.4 + ivy * 0.6));
-                    }
-                    last_ptr_pos.set((cx, cy));
-                    last_ptr_time.set(now);
+                    clamp_frame_to_container(idx, frame_refs, drag_offsets);
                 }
             });
 
@@ -578,58 +489,7 @@ pub fn Exhibition() -> impl IntoView {
                 if let Some(idx) = active_idx.get_untracked() {
                     active_idx.set(None);
                     if did_move.get_untracked() {
-                        let (vx, vy) = fling_vel.get_untracked();
-                        if vx.abs() > 0.5 || vy.abs() > 0.5 {
-                            // Fling with momentum
-                            inertia_idx.set(Some(idx));
-                            let vel = Rc::new(Cell::new((vx, vy)));
-                            let cb: Rc<Cell<Option<Closure<dyn FnMut(f64)>>>> =
-                                Rc::new(Cell::new(None));
-                            let cb2 = cb.clone();
-                            let vel2 = vel.clone();
-
-                            let anim = Closure::<dyn FnMut(f64)>::new(move |_ts: f64| {
-                                if inertia_idx.get_untracked() != Some(idx) {
-                                    cb2.set(None);
-                                    return;
-                                }
-                                let (mut vx, mut vy) = vel2.get();
-                                drag_offsets[idx].update(|(x, y)| {
-                                    *x += vx;
-                                    *y += vy;
-                                });
-                                resolve_collisions(idx, frame_refs, drag_offsets);
-                                vx *= FLING_FRICTION;
-                                vy *= FLING_FRICTION;
-                                vel2.set((vx, vy));
-
-                                if vx.abs() > 0.1 || vy.abs() > 0.1 {
-                                    if let Some(w) = web_sys::window() {
-                                        let c = cb2.take();
-                                        if let Some(ref f) = c {
-                                            let _ = w.request_animation_frame(
-                                                f.as_ref().unchecked_ref(),
-                                            );
-                                        }
-                                        cb2.set(c);
-                                    }
-                                } else {
-                                    inertia_idx.set(None);
-                                    resolve_collisions(idx, frame_refs, drag_offsets);
-                                    cb2.set(None);
-                                }
-                            });
-
-                            if let Some(w) = web_sys::window() {
-                                let _ = w.request_animation_frame(anim.as_ref().unchecked_ref());
-                            }
-                            cb.set(Some(anim));
-                        } else {
-                            set_timeout(
-                                move || resolve_collisions(idx, frame_refs, drag_offsets),
-                                std::time::Duration::from_millis(20),
-                            );
-                        }
+                        clamp_frame_to_container(idx, frame_refs, drag_offsets);
                     } else {
                         lightbox_idx.set(Some(idx));
                     }
@@ -749,12 +609,11 @@ pub fn Exhibition() -> impl IntoView {
                                             let final_z = z_override.unwrap_or(layout.z);
 
                                             let is_active = active_idx.get() == Some(i);
-                                            let is_inertia = inertia_idx.get() == Some(i);
                                             let entrance_done = p >= 1.0;
-                                            let transition = if !is_active && !is_inertia && entrance_done {
+                                            let transition = if !is_active && entrance_done {
                                                 "transition:transform 0.35s cubic-bezier(0.22,1,0.36,1),\
                                                  box-shadow 0.45s ease,border-color 0.45s ease;"
-                                            } else if !is_active && !is_inertia {
+                                            } else if !is_active {
                                                 "transition:box-shadow 0.45s ease,border-color 0.45s ease;"
                                             } else {
                                                 ""
@@ -781,14 +640,11 @@ pub fn Exhibition() -> impl IntoView {
 
                                         let on_down = move |e: web_sys::PointerEvent| {
                                             e.prevent_default();
-                                            inertia_idx.set(None);
                                             active_idx.set(Some(i));
                                             ptr_origin
                                                 .set((e.client_x() as f64, e.client_y() as f64));
                                             off_origin.set(offset.get_untracked());
                                             did_move.set(false);
-                                            last_ptr_time.set(0.0);
-                                            fling_vel.set((0.0, 0.0));
                                             let z = top_z.get_untracked() + 1;
                                             top_z.set(z);
                                             z_over.set(Some(z));
