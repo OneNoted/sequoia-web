@@ -713,9 +713,25 @@
               margin-bottom var(--dur) var(--ease);
   will-change: transform;
 }
+
+.officer-name,
+.officer-rank-badge {
+  transform-origin: center;
+  transition: transform var(--dur) var(--ease);
+}
+
 .officer-card:hover .officer-identity {
   transform: scale(0.65);
   margin-bottom: -2.75rem;    /* ≈ 116 × 0.35 = 40.6px reclaimed */
+}
+
+/* Keep text legible when identity block collapses. */
+.officer-card:hover .officer-name {
+  transform: scale(1.24);
+}
+
+.officer-card:hover .officer-rank-badge {
+  transform: scale(1.16);
 }
 
 /* ── Stats — grid-row expand below identity ── */
@@ -767,6 +783,11 @@
   .officer-card:hover .officer-identity {
     transform: none;
     margin-bottom: 0;
+  }
+
+  .officer-card:hover .officer-name,
+  .officer-card:hover .officer-rank-badge {
+    transform: none;
   }
 
   .officer-card:hover .officer-stats {

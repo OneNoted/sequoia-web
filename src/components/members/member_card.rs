@@ -129,11 +129,11 @@ pub fn OfficerCard(
                     fallback_initial=uname_display.clone()
                     fallback_bg=fallback_bg
                 />
-                <span class="font-display text-sm text-text-primary tracking-wide text-center truncate block w-full mt-2">
+                <span class="officer-name font-display text-sm text-text-primary tracking-wide text-center truncate block w-full mt-2">
                     {uname_display}
                 </span>
                 <span class=format!(
-                    "text-xs font-display tracking-widest uppercase px-2 py-0.5 rounded inline-block mt-1 {badge_class}"
+                    "officer-rank-badge text-xs font-display tracking-widest uppercase px-2 py-0.5 rounded inline-block mt-1 {badge_class}"
                 )>
                     {rank}
                 </span>
