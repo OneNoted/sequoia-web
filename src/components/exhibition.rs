@@ -16,13 +16,13 @@ pub static GALLERY_IMAGES: &[GalleryImage] = &[
     },
     GalleryImage {
         src: "/images/nol_banner.png",
-        title: "Nol Banner",
-        description: "Nest of the Grootslangs guild raid art.",
+        title: "NoL Banner",
+        description: "Nexus of Light guild raid art.",
     },
     GalleryImage {
         src: "/images/nol_chibi_rush_all.png",
         title: "NoL Rush",
-        description: "Chibi raid rush — all hands on deck.",
+        description: "Nexus of Light chibi raid rush — all hands on deck.",
     },
     GalleryImage {
         src: "/images/spirits_propaganda_chibis.png",
