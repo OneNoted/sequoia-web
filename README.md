@@ -78,6 +78,7 @@ Notes:
 - This stack runs a single Postgres database in-container with persistent volume (`db_data`).
 - Postgres users/passwords and the web service URL are generated through Coolify magic variables.
 - Compose defaults are tuned for faster startup catch-up (`DATABASE_MAX_CONNECTIONS=20`, `PLAYER_MAX_CONCURRENCY=20`, `PLAYER_SUCCESSES_PER_MINUTE=90`).
+- Docker images use `cargo-chef` planner/cook layers to cache Rust dependencies between redeploys.
 - Recruit monitor time thresholds use Wynncraft guild join timestamps matched against Discord names (nickname/global name/username token matching).
 - Alert messages are plain-name messages during testing (no Discord mention ping).
 - `web` and `bot` both auto-create required tables/schemas on startup.

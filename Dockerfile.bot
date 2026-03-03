@@ -1,11 +1,21 @@
-# ---- Stage 1: Build Discord bot ----
-FROM rust:1.88 AS bot-build
+# ---- Stage 1: Plan and cache bot dependencies ----
+FROM rust:1.88 AS bot-chef
+RUN cargo install --locked cargo-chef
 WORKDIR /build
+ENV CARGO_TARGET_DIR=/build/target
 
+FROM bot-chef AS bot-planner
 COPY bot/ bot/
 COPY shared/ shared/
+RUN cargo chef prepare --recipe-path bot-recipe.json --manifest-path bot/Cargo.toml
 
-ENV CARGO_TARGET_DIR=/build/target
+FROM bot-chef AS bot-cook
+COPY --from=bot-planner /build/bot-recipe.json bot-recipe.json
+RUN cargo chef cook --release --recipe-path bot-recipe.json --manifest-path bot/Cargo.toml
+
+FROM bot-cook AS bot-build
+COPY bot/ bot/
+COPY shared/ shared/
 RUN cargo build --release --manifest-path bot/Cargo.toml --bin sequoia-discord-bot
 
 # ---- Stage 2: Runtime ----

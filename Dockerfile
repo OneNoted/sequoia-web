@@ -1,9 +1,24 @@
-# ---- Stage 1: Build frontend (WASM) ----
-FROM rust:1.88 AS client-build
-RUN rustup target add wasm32-unknown-unknown
-RUN cargo install trunk
-
+# ---- Stage 1: Frontend dependency planning ----
+FROM rust:1.88 AS wasm-chef
+RUN rustup target add wasm32-unknown-unknown \
+    && cargo install --locked cargo-chef \
+    && cargo install --locked trunk
 WORKDIR /build
+ENV CARGO_TARGET_DIR=/build/target
+
+FROM wasm-chef AS frontend-planner
+COPY Cargo.toml Cargo.lock ./
+COPY src/ src/
+COPY shared/ shared/
+COPY index.html input.css Trunk.toml officers.toml ./
+COPY public/ public/
+RUN cargo chef prepare --recipe-path frontend-recipe.json
+
+FROM wasm-chef AS frontend-cook
+COPY --from=frontend-planner /build/frontend-recipe.json frontend-recipe.json
+RUN cargo chef cook --release --target wasm32-unknown-unknown --recipe-path frontend-recipe.json
+
+FROM frontend-cook AS client-build
 COPY Cargo.toml Cargo.lock ./
 COPY src/ src/
 COPY shared/ shared/
@@ -11,12 +26,24 @@ COPY index.html input.css Trunk.toml officers.toml ./
 COPY public/ public/
 RUN env -u NO_COLOR trunk build --release
 
-# ---- Stage 2: Build server ----
-FROM rust:1.88 AS server-build
+# ---- Stage 2: Server dependency planning/build ----
+FROM rust:1.88 AS server-chef
+RUN cargo install --locked cargo-chef
 WORKDIR /build
+ENV CARGO_TARGET_DIR=/build/target
+
+FROM server-chef AS server-planner
 COPY server/ server/
 COPY shared/ shared/
-ENV CARGO_TARGET_DIR=/build/target
+RUN cargo chef prepare --recipe-path server-recipe.json --manifest-path server/Cargo.toml
+
+FROM server-chef AS server-cook
+COPY --from=server-planner /build/server-recipe.json server-recipe.json
+RUN cargo chef cook --release --recipe-path server-recipe.json --manifest-path server/Cargo.toml
+
+FROM server-cook AS server-build
+COPY server/ server/
+COPY shared/ shared/
 RUN cargo build --release --manifest-path server/Cargo.toml --bin sequoia-home-server
 
 # ---- Stage 3: Runtime ----
