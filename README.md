@@ -78,6 +78,26 @@ Notes:
 - Postgres users/passwords and the web service URL are generated through Coolify magic variables.
 - `web` and `bot` both auto-create required tables/schemas on startup.
 
+## Post-deploy smoke tests
+
+Run these commands from a machine that can reach your deployed app and database.
+
+```bash
+# 1) API smoke test
+./scripts/deploy-smoke-test.sh api https://your-domain.com
+
+# 2) Recruit monitor DB checks (all guilds)
+BOT_DATABASE_URL='postgres://user:pass@host:5432/sequoia_app' \
+./scripts/deploy-smoke-test.sh db
+
+# 3) Recruit monitor DB checks (single source guild)
+BOT_DATABASE_URL='postgres://user:pass@host:5432/sequoia_app' \
+SOURCE_GUILD_ID='123456789012345678' \
+./scripts/deploy-smoke-test.sh db
+```
+
+Tip for Coolify: if DB is not exposed publicly, run DB checks in a terminal on the same host/network as the stack.
+
 ## Local development
 
 1. Start local databases:
