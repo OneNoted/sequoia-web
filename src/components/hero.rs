@@ -48,7 +48,7 @@ pub fn Hero() -> impl IntoView {
 
             // Foreground content
             <div class="relative z-20 text-center px-6 max-w-3xl mx-auto">
-                <h1 class="font-display text-4xl sm:text-5xl md:text-6xl lg:text-7xl font-bold tracking-wide text-gold-gradient animate-fade-in-up">
+                <h1 class="font-display text-5xl sm:text-6xl md:text-7xl lg:text-8xl font-bold tracking-wide text-gold-gradient animate-fade-in-up">
                     "Sequoia"
                 </h1>
             </div>
