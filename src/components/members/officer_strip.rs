@@ -77,6 +77,7 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let drag_start_x = Rc::new(Cell::new(0i32));
         let drag_start_y = Rc::new(Cell::new(0i32));
         let drag_start_pos = Rc::new(Cell::new(0.0f64));
+        let dpr = Rc::new(Cell::new(window.device_pixel_ratio().max(1.0)));
 
         // Helper: get half-width (one copy's worth of content)
         let track_hw = track.clone();
@@ -84,10 +85,21 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
 
         // Helper: apply position to track transform
         let track_apply = track.clone();
+        let dpr_apply = dpr.clone();
+        let last_applied = Rc::new(Cell::new(f64::NAN));
+        let last_applied_for_apply = last_applied.clone();
         let apply = move |p: f64| {
-            let _ = track_apply
-                .style()
-                .set_property("transform", &format!("translateX({}px)", -p));
+            // Snap to physical pixels to reduce text shimmer on transformed cards.
+            let scale = dpr_apply.get();
+            let snapped = (p * scale).round() / scale;
+            if (snapped - last_applied_for_apply.get()).abs() < 0.001 {
+                return;
+            }
+            last_applied_for_apply.set(snapped);
+            let _ = track_apply.style().set_property(
+                "transform",
+                &format!("translateX({snapped:.3}px)", snapped = -snapped),
+            );
         };
 
         // Pause auto-scroll when strip is out of viewport.
@@ -170,6 +182,29 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
                 raf_id.set(Some(id));
             }
         }
+
+        // Keep position and pixel snapping coherent during viewport resizes.
+        let pos_resize = pos.clone();
+        let half_resize = half_width.clone();
+        let apply_resize = apply.clone();
+        let dpr_resize = dpr.clone();
+        let last_step_resize = last_step.clone();
+        let last_ts_resize = last_ts.clone();
+        let window_resize = window.clone();
+        let on_resize = Closure::<dyn Fn()>::new(move || {
+            dpr_resize.set(window_resize.device_pixel_ratio().max(1.0));
+            let half = half_resize();
+            if half > 0.0 {
+                let p = wrap_position(pos_resize.get(), half);
+                pos_resize.set(p);
+                apply_resize(p);
+            }
+            // Reset timers so we don't apply oversized deltas after a resize.
+            last_step_resize.set(None);
+            last_ts_resize.set(None);
+        });
+        let _ =
+            window.add_event_listener_with_callback("resize", on_resize.as_ref().unchecked_ref());
 
         // --- Mouse drag ---
         let container_md = container.clone();
@@ -289,6 +324,7 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let touchstart = SendWrapper::new(touchstart);
         let touchmove = SendWrapper::new(touchmove);
         let touchend = SendWrapper::new(touchend);
+        let on_resize = SendWrapper::new(on_resize);
         let last_step = SendWrapper::new(last_step);
 
         on_cleanup(move || {
@@ -323,6 +359,8 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
             );
             let _ = window
                 .remove_event_listener_with_callback("touchend", touchend.as_ref().unchecked_ref());
+            let _ = window
+                .remove_event_listener_with_callback("resize", on_resize.as_ref().unchecked_ref());
         });
     });
 
