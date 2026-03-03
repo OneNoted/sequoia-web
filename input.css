@@ -446,8 +446,8 @@
 }
 
 .card-hover:hover {
-  transform: translateY(-6px);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.4), 0 0 24px rgba(168, 85, 247, 0.15);
+  transform: translateY(-6px) scale(1.025);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45), 0 0 28px rgba(168, 85, 247, 0.18);
   border-color: rgba(168, 85, 247, 0.5);
 }
 
