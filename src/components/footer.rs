@@ -20,7 +20,7 @@ pub fn Footer() -> impl IntoView {
                                 "Sequoia"
                             </span>
                         </div>
-                        <p class="text-sm text-text-dim italic">"Community above all."</p>
+                        <p class="text-sm text-text-dim italic">"Sequoia, rooted together in purpose"</p>
                         <p class="text-sm text-text-secondary max-w-xs">
                             "Wynncraft guild resources, guides, and member stats in one place."
                         </p>
