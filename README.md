@@ -17,7 +17,7 @@ Standalone Sequoia homepage repo with a Rust frontend, API server, and Discord r
 - Discord bot recruit monitor:
   - 4-day warning alerts (based on Wynncraft guild join time)
   - 7-day escalation alerts (based on Wynncraft guild join time)
-  - promoted roles take precedence over recruit role if both are present
+  - promoted roles and non-recruit in-game ranks both take precedence over recruit role
 
 ## Data model
 

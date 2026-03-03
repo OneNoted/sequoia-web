@@ -135,6 +135,7 @@ impl EventHandler for MonitorHandler {
             &new_member.roles,
             None,
             None,
+            None,
             Some(display_name.as_str()),
             chrono::Utc::now(),
         )
@@ -161,6 +162,7 @@ impl EventHandler for MonitorHandler {
             &self.state.cfg,
             event.user.id,
             &event.roles,
+            None,
             None,
             None,
             Some(display_name.as_str()),
@@ -280,6 +282,7 @@ async fn ensure_monitor_schema(db: &PgPool) -> Result<()> {
             state TEXT NOT NULL CHECK (state IN ('recruit', 'promoted', 'other', 'left')),
             recruit_since TIMESTAMPTZ,
             wynn_username TEXT,
+            wynn_rank TEXT,
             discord_display_name TEXT,
             promoted_at TIMESTAMPTZ,
             promoted_role_id BIGINT,
@@ -293,6 +296,9 @@ async fn ensure_monitor_schema(db: &PgPool) -> Result<()> {
     .await?;
 
     sqlx::query("ALTER TABLE recruit_tracking_state ADD COLUMN IF NOT EXISTS wynn_username TEXT")
+        .execute(db)
+        .await?;
+    sqlx::query("ALTER TABLE recruit_tracking_state ADD COLUMN IF NOT EXISTS wynn_rank TEXT")
         .execute(db)
         .await?;
     sqlx::query(
@@ -367,6 +373,34 @@ struct WynnGuildMemberEntry {
 struct WynnMemberJoin {
     username: String,
     joined_at: chrono::DateTime<chrono::Utc>,
+    rank: WynnGuildRank,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum WynnGuildRank {
+    Owner,
+    Chief,
+    Strategist,
+    Captain,
+    Recruiter,
+    Recruit,
+}
+
+impl WynnGuildRank {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Chief => "chief",
+            Self::Strategist => "strategist",
+            Self::Captain => "captain",
+            Self::Recruiter => "recruiter",
+            Self::Recruit => "recruit",
+        }
+    }
+
+    fn is_recruit(self) -> bool {
+        matches!(self, Self::Recruit)
+    }
 }
 
 async fn fetch_wynn_member_joins(
@@ -386,13 +420,13 @@ async fn fetch_wynn_member_joins(
         .context("failed to parse Wynncraft guild payload")?;
 
     let mut out = HashMap::new();
-    for entries in [
-        &guild.members.owner,
-        &guild.members.chief,
-        &guild.members.strategist,
-        &guild.members.captain,
-        &guild.members.recruiter,
-        &guild.members.recruit,
+    for (rank, entries) in [
+        (WynnGuildRank::Owner, &guild.members.owner),
+        (WynnGuildRank::Chief, &guild.members.chief),
+        (WynnGuildRank::Strategist, &guild.members.strategist),
+        (WynnGuildRank::Captain, &guild.members.captain),
+        (WynnGuildRank::Recruiter, &guild.members.recruiter),
+        (WynnGuildRank::Recruit, &guild.members.recruit),
     ] {
         for (username, entry) in entries {
             let Some(joined_raw) = entry.joined.as_deref() else {
@@ -406,6 +440,7 @@ async fn fetch_wynn_member_joins(
                 WynnMemberJoin {
                     username: username.clone(),
                     joined_at,
+                    rank,
                 },
             );
         }
@@ -570,6 +605,7 @@ fn match_wynn_member(
 struct TrackingRow {
     recruit_since: Option<chrono::DateTime<chrono::Utc>>,
     wynn_username: Option<String>,
+    wynn_rank: Option<String>,
     discord_display_name: Option<String>,
 }
 
@@ -580,6 +616,7 @@ async fn upsert_member_state(
     roles: &[RoleId],
     recruit_since_hint: Option<chrono::DateTime<chrono::Utc>>,
     wynn_username_hint: Option<&str>,
+    wynn_rank_hint: Option<&str>,
     discord_display_name_hint: Option<&str>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<()> {
@@ -587,7 +624,7 @@ async fn upsert_member_state(
     let discord_user_id = user_id.get() as i64;
 
     let existing: Option<TrackingRow> = sqlx::query_as(
-        "SELECT recruit_since, wynn_username, discord_display_name FROM recruit_tracking_state WHERE source_guild_id = $1 AND discord_user_id = $2",
+        "SELECT recruit_since, wynn_username, wynn_rank, discord_display_name FROM recruit_tracking_state WHERE source_guild_id = $1 AND discord_user_id = $2",
     )
     .bind(source_guild_id)
     .bind(discord_user_id)
@@ -600,6 +637,14 @@ async fn upsert_member_state(
         .copied()
         .find(|role_id| cfg.promoted_role_ids.contains(role_id));
 
+    let wynn_rank = wynn_rank_hint
+        .map(ToOwned::to_owned)
+        .or(existing.as_ref().and_then(|r| r.wynn_rank.clone()));
+    let ingame_promoted = wynn_rank
+        .as_deref()
+        .map(|rank| !rank.eq_ignore_ascii_case("recruit"))
+        .unwrap_or(false);
+
     let display_name = discord_display_name_hint
         .map(ToOwned::to_owned)
         .or(existing.as_ref().and_then(|r| r.discord_display_name.clone()));
@@ -608,11 +653,28 @@ async fn upsert_member_state(
         if let Some(role_id) = promoted_role {
             (
                 "promoted".to_string(),
-                existing.as_ref().and_then(|r| r.recruit_since),
+                existing
+                    .as_ref()
+                    .and_then(|r| r.recruit_since)
+                    .or(recruit_since_hint),
                 existing.as_ref().and_then(|r| r.wynn_username.clone()),
                 display_name,
                 Some(now),
                 Some(role_id.get() as i64),
+            )
+        } else if ingame_promoted {
+            (
+                "promoted".to_string(),
+                existing
+                    .as_ref()
+                    .and_then(|r| r.recruit_since)
+                    .or(recruit_since_hint),
+                wynn_username_hint
+                    .map(ToOwned::to_owned)
+                    .or(existing.as_ref().and_then(|r| r.wynn_username.clone())),
+                display_name,
+                Some(now),
+                None::<i64>,
             )
         } else if has_recruit {
             let recruit_since =
@@ -647,17 +709,19 @@ async fn upsert_member_state(
             state,
             recruit_since,
             wynn_username,
+            wynn_rank,
             discord_display_name,
             promoted_at,
             promoted_role_id,
             last_synced_at,
             updated_at
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
         ON CONFLICT (source_guild_id, discord_user_id) DO UPDATE SET
             state = EXCLUDED.state,
             recruit_since = EXCLUDED.recruit_since,
             wynn_username = EXCLUDED.wynn_username,
+            wynn_rank = EXCLUDED.wynn_rank,
             discord_display_name = EXCLUDED.discord_display_name,
             promoted_at = EXCLUDED.promoted_at,
             promoted_role_id = EXCLUDED.promoted_role_id,
@@ -670,6 +734,7 @@ async fn upsert_member_state(
     .bind(new_state)
     .bind(recruit_since)
     .bind(wynn_username)
+    .bind(wynn_rank)
     .bind(discord_display_name)
     .bind(promoted_at)
     .bind(promoted_role_id)
@@ -693,13 +758,15 @@ async fn mark_member_left(
             discord_user_id,
             state,
             wynn_username,
+            wynn_rank,
             last_synced_at,
             updated_at
         )
-        VALUES ($1, $2, 'left', NULL, $3, $3)
+        VALUES ($1, $2, 'left', NULL, NULL, $3, $3)
         ON CONFLICT (source_guild_id, discord_user_id) DO UPDATE SET
             state = 'left',
             wynn_username = NULL,
+            wynn_rank = NULL,
             promoted_at = NULL,
             promoted_role_id = NULL,
             last_synced_at = EXCLUDED.last_synced_at,
@@ -752,13 +819,16 @@ async fn full_sync_members(http: &serenity::http::Http, state: &MonitorState) ->
                 .roles
                 .iter()
                 .any(|role_id| state.cfg.promoted_role_ids.contains(role_id));
-            let needs_recruit_tracking = has_recruit_role && !has_promoted_role;
-
-            let matched_wynn_member = if needs_recruit_tracking && !wynn_exact.is_empty() {
+            let matched_wynn_member = if has_recruit_role && !wynn_exact.is_empty() {
                 match_wynn_member(member, &wynn_exact, &wynn_normalized)
             } else {
                 None
             };
+            let ingame_promoted = matched_wynn_member
+                .as_ref()
+                .map(|m| !m.rank.is_recruit())
+                .unwrap_or(false);
+            let needs_recruit_tracking = has_recruit_role && !has_promoted_role && !ingame_promoted;
 
             if needs_recruit_tracking {
                 if matched_wynn_member.is_some() {
@@ -776,6 +846,7 @@ async fn full_sync_members(http: &serenity::http::Http, state: &MonitorState) ->
                 &member.roles,
                 matched_wynn_member.as_ref().map(|m| m.joined_at),
                 matched_wynn_member.as_ref().map(|m| m.username.as_str()),
+                matched_wynn_member.as_ref().map(|m| m.rank.as_str()),
                 Some(display_name.as_str()),
                 now,
             )
