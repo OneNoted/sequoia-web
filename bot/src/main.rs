@@ -1033,7 +1033,7 @@ async fn maybe_send_threshold_alert(
         .or(discord_display_name)
         .map(|name| name.replace('@', "(at)"))
         .unwrap_or_else(|| format!("discord-user-{discord_user_id}"));
-    let joined_utc = cycle_started_at.format("%Y-%m-%d %H:%M:%S UTC");
+    let joined_ts = cycle_started_at.timestamp();
     let header = if label.eq_ignore_ascii_case("ESCALATION") {
         "Recruit Promotion Escalation"
     } else {
@@ -1043,9 +1043,8 @@ async fn maybe_send_threshold_alert(
         "**{header} (Day {threshold_days})**\n\
 Name: `{plain_name}`\n\
 Days as Recruit: `{elapsed_days}`\n\
-Joined Guild (Wynncraft): `{joined_utc}`\n\
-Discord User ID: `{discord_user_id}`\n\
-Action: Review promotion status and update roles if needed."
+Joined Guild (Wynncraft): <t:{joined_ts}:F> (<t:{joined_ts}:R>)\n\
+Discord User ID: `{discord_user_id}`"
     );
 
     let message = channel_id
