@@ -1,12 +1,14 @@
 mod legacy_commands;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use reqwest::Client as HttpClient;
+use serde::Deserialize;
 use serenity::all::{
     ChannelId, CreateMessage, EventHandler, GatewayIntents, GuildId, GuildMemberUpdateEvent,
     Member, Ready, RoleId, User, UserId,
@@ -18,6 +20,8 @@ use sqlx::PgPool;
 const HOURS_BEFORE_WARNING: i64 = 96;
 const HOURS_BEFORE_ESCALATION: i64 = 168;
 const ADVISORY_LOCK_KEY: i64 = 913_221_004;
+const WYNNCRAFT_API: &str = "https://api.wynncraft.com/v3";
+const DEFAULT_WYNN_GUILD_NAME: &str = "Sequoia";
 
 #[derive(Clone)]
 struct MonitorConfig {
@@ -25,6 +29,7 @@ struct MonitorConfig {
     source_guild_id: GuildId,
     recruit_role_id: RoleId,
     promoted_role_ids: HashSet<RoleId>,
+    wynn_guild_name: String,
     warning_channel_id: ChannelId,
     escalation_channel_id: ChannelId,
     scan_interval: Duration,
@@ -40,6 +45,11 @@ impl MonitorConfig {
         if promoted_role_ids.is_empty() {
             anyhow::bail!("DISCORD_PROMOTED_ROLE_IDS is required and must not be empty");
         }
+        let wynn_guild_name = env::var("WYNN_GUILD_NAME")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| DEFAULT_WYNN_GUILD_NAME.to_string());
 
         let warning_channel_id = parse_required_id::<ChannelId>("DISCORD_WARNING_CHANNEL_ID")?;
         let escalation_channel_id =
@@ -59,6 +69,7 @@ impl MonitorConfig {
             source_guild_id,
             recruit_role_id,
             promoted_role_ids,
+            wynn_guild_name,
             warning_channel_id,
             escalation_channel_id,
             scan_interval: Duration::from_secs(scan_interval_secs.max(60)),
@@ -71,6 +82,7 @@ impl MonitorConfig {
 struct MonitorState {
     cfg: MonitorConfig,
     db: PgPool,
+    http: HttpClient,
 }
 
 struct MonitorHandler {
@@ -115,12 +127,15 @@ impl EventHandler for MonitorHandler {
             return;
         }
 
+        let display_name = preferred_display_name(&new_member);
         if let Err(e) = upsert_member_state(
             &self.state.db,
             &self.state.cfg,
             new_member.user.id,
             &new_member.roles,
-            joined_at_to_chrono(new_member.joined_at),
+            None,
+            None,
+            Some(display_name.as_str()),
             chrono::Utc::now(),
         )
         .await
@@ -140,12 +155,15 @@ impl EventHandler for MonitorHandler {
             return;
         }
 
+        let display_name = preferred_display_name_from_update(&event);
         if let Err(e) = upsert_member_state(
             &self.state.db,
             &self.state.cfg,
             event.user.id,
             &event.roles,
-            Some(timestamp_to_chrono(event.joined_at)),
+            None,
+            None,
+            Some(display_name.as_str()),
             chrono::Utc::now(),
         )
         .await
@@ -199,6 +217,10 @@ async fn main() -> Result<()> {
     let state = Arc::new(MonitorState {
         cfg: cfg.clone(),
         db,
+        http: HttpClient::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .context("Failed to build HTTP client")?,
     });
 
     let intents = GatewayIntents::GUILDS | GatewayIntents::GUILD_MEMBERS;
@@ -257,6 +279,8 @@ async fn ensure_monitor_schema(db: &PgPool) -> Result<()> {
             discord_user_id BIGINT NOT NULL,
             state TEXT NOT NULL CHECK (state IN ('recruit', 'promoted', 'other', 'left')),
             recruit_since TIMESTAMPTZ,
+            wynn_username TEXT,
+            discord_display_name TEXT,
             promoted_at TIMESTAMPTZ,
             promoted_role_id BIGINT,
             last_synced_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -264,6 +288,15 @@ async fn ensure_monitor_schema(db: &PgPool) -> Result<()> {
             PRIMARY KEY (source_guild_id, discord_user_id)
         )
         "#,
+    )
+    .execute(db)
+    .await?;
+
+    sqlx::query("ALTER TABLE recruit_tracking_state ADD COLUMN IF NOT EXISTS wynn_username TEXT")
+        .execute(db)
+        .await?;
+    sqlx::query(
+        "ALTER TABLE recruit_tracking_state ADD COLUMN IF NOT EXISTS discord_display_name TEXT",
     )
     .execute(db)
     .await?;
@@ -301,22 +334,243 @@ async fn ensure_monitor_schema(db: &PgPool) -> Result<()> {
     Ok(())
 }
 
-fn joined_at_to_chrono(
-    ts: Option<serenity::model::Timestamp>,
-) -> Option<chrono::DateTime<chrono::Utc>> {
-    ts.map(timestamp_to_chrono)
+#[derive(Default, Deserialize)]
+struct WynnGuildResponse {
+    #[serde(default)]
+    members: WynnGuildMembers,
 }
 
-fn timestamp_to_chrono(ts: serenity::model::Timestamp) -> chrono::DateTime<chrono::Utc> {
-    chrono::DateTime::parse_from_rfc3339(&ts.to_string())
+#[derive(Default, Deserialize)]
+struct WynnGuildMembers {
+    #[serde(default)]
+    owner: HashMap<String, WynnGuildMemberEntry>,
+    #[serde(default)]
+    chief: HashMap<String, WynnGuildMemberEntry>,
+    #[serde(default)]
+    strategist: HashMap<String, WynnGuildMemberEntry>,
+    #[serde(default)]
+    captain: HashMap<String, WynnGuildMemberEntry>,
+    #[serde(default)]
+    recruiter: HashMap<String, WynnGuildMemberEntry>,
+    #[serde(default)]
+    recruit: HashMap<String, WynnGuildMemberEntry>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WynnGuildMemberEntry {
+    #[serde(default)]
+    joined: Option<String>,
+}
+
+#[derive(Clone)]
+struct WynnMemberJoin {
+    username: String,
+    joined_at: chrono::DateTime<chrono::Utc>,
+}
+
+async fn fetch_wynn_member_joins(
+    cfg: &MonitorConfig,
+    http: &HttpClient,
+) -> Result<HashMap<String, WynnMemberJoin>> {
+    let url = format!("{WYNNCRAFT_API}/guild/{}", cfg.wynn_guild_name);
+    let guild: WynnGuildResponse = http
+        .get(&url)
+        .send()
+        .await
+        .with_context(|| format!("failed to fetch Wynncraft guild payload from {url}"))?
+        .error_for_status()
+        .with_context(|| format!("Wynncraft guild endpoint returned non-success for {url}"))?
+        .json()
+        .await
+        .context("failed to parse Wynncraft guild payload")?;
+
+    let mut out = HashMap::new();
+    for entries in [
+        &guild.members.owner,
+        &guild.members.chief,
+        &guild.members.strategist,
+        &guild.members.captain,
+        &guild.members.recruiter,
+        &guild.members.recruit,
+    ] {
+        for (username, entry) in entries {
+            let Some(joined_raw) = entry.joined.as_deref() else {
+                continue;
+            };
+            let Some(joined_at) = parse_wynn_joined(joined_raw) else {
+                continue;
+            };
+            out.insert(
+                username.to_lowercase(),
+                WynnMemberJoin {
+                    username: username.clone(),
+                    joined_at,
+                },
+            );
+        }
+    }
+
+    Ok(out)
+}
+
+fn parse_wynn_joined(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .ok()
         .map(|dt| dt.with_timezone(&chrono::Utc))
-        .unwrap_or_else(|_| chrono::Utc::now())
+        .or_else(|| {
+            chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S%.f")
+                .ok()
+                .map(|dt| dt.and_utc())
+        })
+}
+
+fn normalize_name(value: &str) -> String {
+    value
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect()
+}
+
+fn tokenize_name(value: &str) -> Vec<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = vec![trimmed.to_string()];
+    let mut start: Option<usize> = None;
+
+    for (idx, ch) in trimmed.char_indices() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            if start.is_none() {
+                start = Some(idx);
+            }
+            continue;
+        }
+
+        if let Some(token_start) = start.take() {
+            let token = &trimmed[token_start..idx];
+            if token.len() >= 3 {
+                out.push(token.to_string());
+            }
+        }
+    }
+
+    if let Some(token_start) = start {
+        let token = &trimmed[token_start..];
+        if token.len() >= 3 {
+            out.push(token.to_string());
+        }
+    }
+
+    out
+}
+
+fn member_name_candidates(member: &Member) -> Vec<String> {
+    let mut values: Vec<&str> = Vec::new();
+    if let Some(nick) = member.nick.as_deref() {
+        values.push(nick);
+    }
+    if let Some(global_name) = member.user.global_name.as_deref() {
+        values.push(global_name);
+    }
+    values.push(member.user.name.as_str());
+
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for value in values {
+        for token in tokenize_name(value) {
+            let key = token.to_lowercase();
+            if seen.insert(key) {
+                out.push(token);
+            }
+        }
+    }
+    out
+}
+
+fn preferred_display_name(member: &Member) -> String {
+    member
+        .nick
+        .as_deref()
+        .or(member.user.global_name.as_deref())
+        .unwrap_or(member.user.name.as_str())
+        .trim()
+        .to_string()
+}
+
+fn preferred_display_name_from_update(event: &GuildMemberUpdateEvent) -> String {
+    event
+        .nick
+        .as_deref()
+        .or(event.user.global_name.as_deref())
+        .unwrap_or(event.user.name.as_str())
+        .trim()
+        .to_string()
+}
+
+fn build_normalized_join_index(
+    exact: &HashMap<String, WynnMemberJoin>,
+) -> HashMap<String, WynnMemberJoin> {
+    let mut normalized: HashMap<String, WynnMemberJoin> = HashMap::new();
+    let mut ambiguous: HashSet<String> = HashSet::new();
+
+    for entry in exact.values() {
+        let key = normalize_name(&entry.username);
+        if key.is_empty() || ambiguous.contains(&key) {
+            continue;
+        }
+
+        if let Some(existing) = normalized.get(&key) {
+            if !existing.username.eq_ignore_ascii_case(&entry.username) {
+                normalized.remove(&key);
+                ambiguous.insert(key);
+            }
+            continue;
+        }
+
+        normalized.insert(key, entry.clone());
+    }
+
+    normalized
+}
+
+fn match_wynn_member(
+    member: &Member,
+    exact: &HashMap<String, WynnMemberJoin>,
+    normalized: &HashMap<String, WynnMemberJoin>,
+) -> Option<WynnMemberJoin> {
+    for candidate in member_name_candidates(member) {
+        let lower = candidate.to_lowercase();
+        if let Some(found) = exact.get(&lower) {
+            return Some(found.clone());
+        }
+
+        let normalized_candidate = normalize_name(&candidate);
+        if normalized_candidate.is_empty() {
+            continue;
+        }
+
+        if let Some(found) = normalized.get(&normalized_candidate) {
+            return Some(found.clone());
+        }
+    }
+
+    None
 }
 
 #[derive(sqlx::FromRow)]
 struct TrackingRow {
-    state: String,
     recruit_since: Option<chrono::DateTime<chrono::Utc>>,
+    wynn_username: Option<String>,
+    discord_display_name: Option<String>,
 }
 
 async fn upsert_member_state(
@@ -324,14 +578,16 @@ async fn upsert_member_state(
     cfg: &MonitorConfig,
     user_id: UserId,
     roles: &[RoleId],
-    joined_at: Option<chrono::DateTime<chrono::Utc>>,
+    recruit_since_hint: Option<chrono::DateTime<chrono::Utc>>,
+    wynn_username_hint: Option<&str>,
+    discord_display_name_hint: Option<&str>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<()> {
     let source_guild_id = cfg.source_guild_id.get() as i64;
     let discord_user_id = user_id.get() as i64;
 
     let existing: Option<TrackingRow> = sqlx::query_as(
-        "SELECT state, recruit_since FROM recruit_tracking_state WHERE source_guild_id = $1 AND discord_user_id = $2",
+        "SELECT recruit_since, wynn_username, discord_display_name FROM recruit_tracking_state WHERE source_guild_id = $1 AND discord_user_id = $2",
     )
     .bind(source_guild_id)
     .bind(discord_user_id)
@@ -344,38 +600,44 @@ async fn upsert_member_state(
         .copied()
         .find(|role_id| cfg.promoted_role_ids.contains(role_id));
 
-    let (new_state, recruit_since, promoted_at, promoted_role_id) = if has_recruit {
-        let recruit_since = if existing.as_ref().map(|r| r.state.as_str()) == Some("recruit") {
-            existing
-                .as_ref()
-                .and_then(|r| r.recruit_since)
-                .or(joined_at)
-                .unwrap_or(now)
-        } else {
-            joined_at.unwrap_or(now)
-        };
+    let display_name = discord_display_name_hint
+        .map(ToOwned::to_owned)
+        .or(existing.as_ref().and_then(|r| r.discord_display_name.clone()));
 
-        (
-            "recruit".to_string(),
-            Some(recruit_since),
-            None,
-            None::<i64>,
-        )
-    } else if let Some(role_id) = promoted_role {
-        (
-            "promoted".to_string(),
-            existing.as_ref().and_then(|r| r.recruit_since),
-            Some(now),
-            Some(role_id.get() as i64),
-        )
-    } else {
-        (
-            "other".to_string(),
-            existing.as_ref().and_then(|r| r.recruit_since),
-            None,
-            None::<i64>,
-        )
-    };
+    let (new_state, recruit_since, wynn_username, discord_display_name, promoted_at, promoted_role_id) =
+        if let Some(role_id) = promoted_role {
+            (
+                "promoted".to_string(),
+                existing.as_ref().and_then(|r| r.recruit_since),
+                existing.as_ref().and_then(|r| r.wynn_username.clone()),
+                display_name,
+                Some(now),
+                Some(role_id.get() as i64),
+            )
+        } else if has_recruit {
+            let recruit_since =
+                recruit_since_hint.or(existing.as_ref().and_then(|r| r.recruit_since));
+            let wynn_username = wynn_username_hint
+                .map(ToOwned::to_owned)
+                .or(existing.as_ref().and_then(|r| r.wynn_username.clone()));
+            (
+                "recruit".to_string(),
+                recruit_since,
+                wynn_username,
+                display_name,
+                None,
+                None::<i64>,
+            )
+        } else {
+            (
+                "other".to_string(),
+                existing.as_ref().and_then(|r| r.recruit_since),
+                existing.as_ref().and_then(|r| r.wynn_username.clone()),
+                display_name,
+                None,
+                None::<i64>,
+            )
+        };
 
     sqlx::query(
         r#"
@@ -384,15 +646,19 @@ async fn upsert_member_state(
             discord_user_id,
             state,
             recruit_since,
+            wynn_username,
+            discord_display_name,
             promoted_at,
             promoted_role_id,
             last_synced_at,
             updated_at
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
         ON CONFLICT (source_guild_id, discord_user_id) DO UPDATE SET
             state = EXCLUDED.state,
             recruit_since = EXCLUDED.recruit_since,
+            wynn_username = EXCLUDED.wynn_username,
+            discord_display_name = EXCLUDED.discord_display_name,
             promoted_at = EXCLUDED.promoted_at,
             promoted_role_id = EXCLUDED.promoted_role_id,
             last_synced_at = EXCLUDED.last_synced_at,
@@ -403,6 +669,8 @@ async fn upsert_member_state(
     .bind(discord_user_id)
     .bind(new_state)
     .bind(recruit_since)
+    .bind(wynn_username)
+    .bind(discord_display_name)
     .bind(promoted_at)
     .bind(promoted_role_id)
     .bind(now)
@@ -424,12 +692,14 @@ async fn mark_member_left(
             source_guild_id,
             discord_user_id,
             state,
+            wynn_username,
             last_synced_at,
             updated_at
         )
-        VALUES ($1, $2, 'left', $3, $3)
+        VALUES ($1, $2, 'left', NULL, $3, $3)
         ON CONFLICT (source_guild_id, discord_user_id) DO UPDATE SET
             state = 'left',
+            wynn_username = NULL,
             promoted_at = NULL,
             promoted_role_id = NULL,
             last_synced_at = EXCLUDED.last_synced_at,
@@ -450,6 +720,18 @@ async fn full_sync_members(http: &serenity::http::Http, state: &MonitorState) ->
     let mut after: Option<UserId> = None;
     let mut seen_user_ids: Vec<i64> = Vec::new();
     let now = chrono::Utc::now();
+    let wynn_exact = match fetch_wynn_member_joins(&state.cfg, &state.http).await {
+        Ok(joins) => joins,
+        Err(e) => {
+            tracing::warn!(
+                "Failed to fetch Wynncraft guild data; using previous recruit_since values: {e}"
+            );
+            HashMap::new()
+        }
+    };
+    let wynn_normalized = build_normalized_join_index(&wynn_exact);
+    let mut matched_recruits = 0usize;
+    let mut unmatched_recruits = 0usize;
 
     loop {
         let members = guild_id
@@ -462,12 +744,39 @@ async fn full_sync_members(http: &serenity::http::Http, state: &MonitorState) ->
         }
 
         for member in &members {
+            let has_recruit_role = member
+                .roles
+                .iter()
+                .any(|role_id| *role_id == state.cfg.recruit_role_id);
+            let has_promoted_role = member
+                .roles
+                .iter()
+                .any(|role_id| state.cfg.promoted_role_ids.contains(role_id));
+            let needs_recruit_tracking = has_recruit_role && !has_promoted_role;
+
+            let matched_wynn_member = if needs_recruit_tracking && !wynn_exact.is_empty() {
+                match_wynn_member(member, &wynn_exact, &wynn_normalized)
+            } else {
+                None
+            };
+
+            if needs_recruit_tracking {
+                if matched_wynn_member.is_some() {
+                    matched_recruits += 1;
+                } else {
+                    unmatched_recruits += 1;
+                }
+            }
+            let display_name = preferred_display_name(member);
+
             upsert_member_state(
                 &state.db,
                 &state.cfg,
                 member.user.id,
                 &member.roles,
-                joined_at_to_chrono(member.joined_at),
+                matched_wynn_member.as_ref().map(|m| m.joined_at),
+                matched_wynn_member.as_ref().map(|m| m.username.as_str()),
+                Some(display_name.as_str()),
                 now,
             )
             .await?;
@@ -513,8 +822,11 @@ async fn full_sync_members(http: &serenity::http::Http, state: &MonitorState) ->
     }
 
     tracing::info!(
-        "Recruit full sync complete: synced_members={}",
-        seen_user_ids.len()
+        "Recruit full sync complete: synced_members={} matched_recruits={} unmatched_recruits={} wynn_roster_size={}",
+        seen_user_ids.len(),
+        matched_recruits,
+        unmatched_recruits,
+        wynn_exact.len()
     );
     Ok(())
 }
@@ -523,6 +835,8 @@ async fn full_sync_members(http: &serenity::http::Http, state: &MonitorState) ->
 struct RecruitAlertCandidate {
     discord_user_id: i64,
     recruit_since: chrono::DateTime<chrono::Utc>,
+    wynn_username: Option<String>,
+    discord_display_name: Option<String>,
 }
 
 async fn scan_and_send_alerts(http: &serenity::http::Http, state: &MonitorState) -> Result<()> {
@@ -553,6 +867,8 @@ async fn scan_and_send_alerts_inner(
     let candidates: Vec<RecruitAlertCandidate> = sqlx::query_as(
         r#"
         SELECT discord_user_id, recruit_since
+             , wynn_username
+             , discord_display_name
         FROM recruit_tracking_state
         WHERE source_guild_id = $1
           AND state = 'recruit'
@@ -575,6 +891,8 @@ async fn scan_and_send_alerts_inner(
                 source_guild_id,
                 candidate.discord_user_id,
                 candidate.recruit_since,
+                candidate.wynn_username.as_deref(),
+                candidate.discord_display_name.as_deref(),
                 4,
                 state.cfg.warning_channel_id,
                 "WARNING",
@@ -590,6 +908,8 @@ async fn scan_and_send_alerts_inner(
                 source_guild_id,
                 candidate.discord_user_id,
                 candidate.recruit_since,
+                candidate.wynn_username.as_deref(),
+                candidate.discord_display_name.as_deref(),
                 7,
                 state.cfg.escalation_channel_id,
                 "ESCALATION",
@@ -608,6 +928,8 @@ async fn maybe_send_threshold_alert(
     source_guild_id: i64,
     discord_user_id: i64,
     cycle_started_at: chrono::DateTime<chrono::Utc>,
+    wynn_username: Option<&str>,
+    discord_display_name: Option<&str>,
     threshold_days: i32,
     channel_id: ChannelId,
     label: &str,
@@ -636,10 +958,17 @@ async fn maybe_send_threshold_alert(
         return Ok(());
     }
 
-    let content = format!(
-        "[{label}] <@{discord_user_id}> is still recruit. recruit_since={} elapsed_days={elapsed_days}",
+    let plain_name = wynn_username
+        .or(discord_display_name)
+        .map(|name| name.replace('@', "(at)"))
+        .unwrap_or_else(|| format!("discord-user-{discord_user_id}"));
+    let mut content = format!(
+        "[{label}] {plain_name} is still recruit. recruit_since={} elapsed_days={elapsed_days}",
         cycle_started_at.to_rfc3339()
     );
+    if let Some(username) = wynn_username {
+        content.push_str(&format!(" wynn_username={username}"));
+    }
 
     let message = channel_id
         .send_message(http, CreateMessage::new().content(content))

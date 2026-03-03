@@ -22,3 +22,5 @@
 
 # Logs
 *.log
+
+/bot/Cargo.lock

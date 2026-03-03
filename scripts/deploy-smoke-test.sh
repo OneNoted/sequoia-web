@@ -113,13 +113,12 @@ ORDER BY state;
 \\echo
 \\echo [2/4] Active recruit aging summary
 SELECT
-  count(*) AS active_recruits,
-  count(*) FILTER (WHERE now() - recruit_since >= interval '4 days') AS overdue_4d,
-  count(*) FILTER (WHERE now() - recruit_since >= interval '7 days') AS overdue_7d
+  count(*) FILTER (WHERE state = 'recruit') AS active_recruits,
+  count(*) FILTER (WHERE state = 'recruit' AND recruit_since IS NULL) AS unmatched_name_or_missing_join,
+  count(*) FILTER (WHERE state = 'recruit' AND recruit_since IS NOT NULL AND now() - recruit_since >= interval '4 days') AS overdue_4d,
+  count(*) FILTER (WHERE state = 'recruit' AND recruit_since IS NOT NULL AND now() - recruit_since >= interval '7 days') AS overdue_7d
 FROM recruit_tracking_state
-WHERE state = 'recruit'
-  AND recruit_since IS NOT NULL
-  $where_clause;
+WHERE TRUE $where_clause;
 
 \\echo
 \\echo [3/4] Alert events by threshold
