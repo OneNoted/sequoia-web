@@ -29,6 +29,10 @@ const NOTIFY_ROLE_COMMAND_PRIMARY: &str = "!notify-reminders";
 const NOTIFY_ROLE_COMMAND_ALIAS: &str = "!notify-role";
 const PREVIEW_COMMAND_PRIMARY: &str = "!preview-reminder";
 const PREVIEW_COMMAND_ALIAS: &str = "!preview-alert";
+const UNHANDLED_COMMAND_PRIMARY: &str = "!check-unhandled";
+const UNHANDLED_COMMAND_ALIAS: &str = "!unhandled-recruits";
+const RUN_CHECK_COMMAND_PRIMARY: &str = "!run-check";
+const RUN_CHECK_COMMAND_ALIAS: &str = "!check-now";
 
 #[derive(Clone)]
 struct MonitorConfig {
@@ -40,6 +44,7 @@ struct MonitorConfig {
     warning_channel_id: ChannelId,
     escalation_channel_id: ChannelId,
     reminder_notify_role_id: Option<RoleId>,
+    command_role_id: Option<RoleId>,
     scan_interval: Duration,
     full_sync_interval: Duration,
 }
@@ -64,6 +69,7 @@ impl MonitorConfig {
             parse_required_id::<ChannelId>("DISCORD_ESCALATION_CHANNEL_ID")?;
         let reminder_notify_role_id =
             parse_optional_id::<RoleId>("DISCORD_REMINDER_NOTIFY_ROLE_ID")?;
+        let command_role_id = parse_optional_id::<RoleId>("DISCORD_COMMAND_ROLE_ID")?;
 
         let scan_interval_secs = env::var("RECRUIT_SCAN_INTERVAL_SECS")
             .ok()
@@ -83,6 +89,7 @@ impl MonitorConfig {
             warning_channel_id,
             escalation_channel_id,
             reminder_notify_role_id,
+            command_role_id,
             scan_interval: Duration::from_secs(scan_interval_secs.max(60)),
             full_sync_interval: Duration::from_secs(full_sync_interval_secs.max(60)),
         })
@@ -218,6 +225,29 @@ impl EventHandler for MonitorHandler {
             }
         };
         if preview_handled {
+            return;
+        }
+
+        let unhandled_handled =
+            match handle_unhandled_recruits_command(&ctx, &self.state, &msg).await {
+                Ok(handled) => handled,
+                Err(e) => {
+                    tracing::warn!("Failed to process unhandled recruits command: {e}");
+                    false
+                }
+            };
+        if unhandled_handled {
+            return;
+        }
+
+        let run_check_handled = match handle_run_check_command(&ctx, &self.state, &msg).await {
+            Ok(handled) => handled,
+            Err(e) => {
+                tracing::warn!("Failed to process run check command: {e}");
+                false
+            }
+        };
+        if run_check_handled {
             return;
         }
 
@@ -1012,6 +1042,14 @@ struct AlertMessageRow {
     cycle_started_at: chrono::DateTime<chrono::Utc>,
 }
 
+#[derive(sqlx::FromRow)]
+struct UnhandledRecruitRow {
+    discord_user_id: i64,
+    recruit_since: chrono::DateTime<chrono::Utc>,
+    wynn_username: Option<String>,
+    discord_display_name: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug)]
 enum NotificationRoleCommandAction {
     Toggle,
@@ -1045,6 +1083,21 @@ impl PreviewAlertKind {
         match self {
             Self::WarningDay4 => "WARNING",
             Self::EscalationDay7 => "ESCALATION",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum UnhandledThreshold {
+    Day4,
+    Day7,
+}
+
+impl UnhandledThreshold {
+    fn threshold_days(self) -> i32 {
+        match self {
+            Self::Day4 => 4,
+            Self::Day7 => 7,
         }
     }
 }
@@ -1149,24 +1202,58 @@ fn parse_preview_command(input: &str) -> Option<Result<PreviewAlertKind>> {
     Some(Ok(kind))
 }
 
-async fn member_is_admin_in_guild(
-    ctx: &DiscordContext,
-    guild_id: GuildId,
-    member: &Member,
-    user_id: UserId,
-) -> Result<bool> {
-    let roles = guild_id.roles(&ctx.http).await?;
-    if member.roles.iter().any(|role_id| {
-        roles
-            .get(role_id)
-            .map(|role| role.permissions.administrator())
-            .unwrap_or(false)
-    }) {
-        return Ok(true);
+fn parse_unhandled_command(input: &str) -> Option<Result<UnhandledThreshold>> {
+    let mut parts = input.split_whitespace();
+    let command = parts.next()?.to_ascii_lowercase();
+    if command != UNHANDLED_COMMAND_PRIMARY && command != UNHANDLED_COMMAND_ALIAS {
+        return None;
     }
 
-    let partial_guild = guild_id.to_partial_guild(&ctx.http).await?;
-    Ok(partial_guild.owner_id == user_id)
+    let threshold = match parts.next().map(|s| s.to_ascii_lowercase()) {
+        None => UnhandledThreshold::Day4,
+        Some(value) if value == "4" || value == "day4" || value == "warning" => {
+            UnhandledThreshold::Day4
+        }
+        Some(value) if value == "7" || value == "day7" || value == "escalation" => {
+            UnhandledThreshold::Day7
+        }
+        _ => {
+            return Some(Err(anyhow::anyhow!(
+                "Usage: `{UNHANDLED_COMMAND_PRIMARY} [4|7|warning|escalation]`"
+            )));
+        }
+    };
+
+    if parts.next().is_some() {
+        return Some(Err(anyhow::anyhow!(
+            "Usage: `{UNHANDLED_COMMAND_PRIMARY} [4|7|warning|escalation]`"
+        )));
+    }
+
+    Some(Ok(threshold))
+}
+
+fn parse_run_check_command(input: &str) -> Option<Result<()>> {
+    let mut parts = input.split_whitespace();
+    let command = parts.next()?.to_ascii_lowercase();
+    if command != RUN_CHECK_COMMAND_PRIMARY && command != RUN_CHECK_COMMAND_ALIAS {
+        return None;
+    }
+
+    if parts.next().is_some() {
+        return Some(Err(anyhow::anyhow!(
+            "Usage: `{RUN_CHECK_COMMAND_PRIMARY}`"
+        )));
+    }
+
+    Some(Ok(()))
+}
+
+fn member_has_command_access(member: &Member, required_role_id: Option<RoleId>) -> bool {
+    match required_role_id {
+        Some(role_id) => member.roles.contains(&role_id),
+        None => true,
+    }
 }
 
 fn build_alert_embed(
@@ -1211,7 +1298,7 @@ fn build_alert_embed(
 
 async fn handle_preview_alert_command(
     ctx: &DiscordContext,
-    _state: &MonitorState,
+    state: &MonitorState,
     message: &Message,
 ) -> Result<bool> {
     if message.author.bot {
@@ -1245,13 +1332,17 @@ async fn handle_preview_alert_command(
     };
 
     let member = guild_id.member(&ctx.http, message.author.id).await?;
-    if !member_is_admin_in_guild(ctx, guild_id, &member, message.author.id).await? {
+    if !member_has_command_access(&member, state.cfg.command_role_id) {
+        let role_hint = state
+            .cfg
+            .command_role_id
+            .map(|role| format!("You need <@&{}> to use this command.", role.get()))
+            .unwrap_or_else(|| {
+                "You do not have access to this command (DISCORD_COMMAND_ROLE_ID).".to_string()
+            });
         message
             .channel_id
-            .say(
-                &ctx.http,
-                "This command is admin-only (`Administrator` permission required).",
-            )
+            .say(&ctx.http, role_hint)
             .await?;
         return Ok(true);
     }
@@ -1294,6 +1385,225 @@ async fn handle_preview_alert_command(
             );
         }
     }
+
+    Ok(true)
+}
+
+async fn handle_unhandled_recruits_command(
+    ctx: &DiscordContext,
+    state: &MonitorState,
+    message: &Message,
+) -> Result<bool> {
+    if message.author.bot {
+        return Ok(false);
+    }
+
+    let Some(parsed) = parse_unhandled_command(&message.content) else {
+        return Ok(false);
+    };
+
+    let threshold = match parsed {
+        Ok(value) => value,
+        Err(usage_error) => {
+            message
+                .channel_id
+                .say(&ctx.http, usage_error.to_string())
+                .await?;
+            return Ok(true);
+        }
+    };
+
+    let Some(guild_id) = message.guild_id else {
+        message
+            .channel_id
+            .say(
+                &ctx.http,
+                "This command can only be used inside a server channel.",
+            )
+            .await?;
+        return Ok(true);
+    };
+
+    let member = guild_id.member(&ctx.http, message.author.id).await?;
+    if !member_has_command_access(&member, state.cfg.command_role_id) {
+        let role_hint = state
+            .cfg
+            .command_role_id
+            .map(|role| format!("You need <@&{}> to use this command.", role.get()))
+            .unwrap_or_else(|| {
+                "You do not have access to this command (DISCORD_COMMAND_ROLE_ID).".to_string()
+            });
+        message
+            .channel_id
+            .say(&ctx.http, role_hint)
+            .await?;
+        return Ok(true);
+    }
+
+    let threshold_days = threshold.threshold_days();
+    let now = chrono::Utc::now();
+    let source_guild_id = state.cfg.source_guild_id.get() as i64;
+    let rows: Vec<UnhandledRecruitRow> = sqlx::query_as(
+        r#"
+        SELECT t.discord_user_id, t.recruit_since, t.wynn_username, t.discord_display_name
+        FROM recruit_tracking_state t
+        LEFT JOIN recruit_alert_events e
+          ON e.source_guild_id = t.source_guild_id
+         AND e.discord_user_id = t.discord_user_id
+         AND e.cycle_started_at = t.recruit_since
+         AND e.threshold_days = $2
+        WHERE t.source_guild_id = $1
+          AND t.state = 'recruit'
+          AND t.recruit_since IS NOT NULL
+          AND t.recruit_since <= ($3::timestamptz - ($2::int * interval '1 day'))
+          AND NOT EXISTS (
+                SELECT 1
+                FROM recruit_alert_suppressions s
+                WHERE s.source_guild_id = t.source_guild_id
+                  AND s.discord_user_id = t.discord_user_id
+                  AND s.cycle_started_at = t.recruit_since
+          )
+          AND COALESCE(e.action_status, 'open') = 'open'
+        ORDER BY t.recruit_since ASC
+        "#,
+    )
+    .bind(source_guild_id)
+    .bind(threshold_days)
+    .bind(now)
+    .fetch_all(&state.db)
+    .await?;
+
+    if rows.is_empty() {
+        message
+            .channel_id
+            .say(
+                &ctx.http,
+                format!(
+                    "No unhandled recruits at or above Day {} in the monitored source guild.",
+                    threshold_days
+                ),
+            )
+            .await?;
+        return Ok(true);
+    }
+
+    let preview_count = rows.len().min(20);
+    let mut lines = Vec::with_capacity(preview_count);
+    for row in rows.iter().take(preview_count) {
+        let name = row
+            .wynn_username
+            .as_deref()
+            .or(row.discord_display_name.as_deref())
+            .map(|v| v.replace('@', "(at)"))
+            .unwrap_or_else(|| format!("discord-user-{}", row.discord_user_id));
+        let elapsed_days = now.signed_duration_since(row.recruit_since).num_days();
+        lines.push(format!(
+            "• `{name}` — day `{elapsed_days}` — joined <t:{}:R> — id `{}`",
+            row.recruit_since.timestamp(),
+            row.discord_user_id
+        ));
+    }
+    if rows.len() > preview_count {
+        lines.push(format!("…and {} more.", rows.len() - preview_count));
+    }
+
+    let embed = CreateEmbed::new()
+        .title(format!(
+            "Unhandled Recruits (Day {}+) — Source Guild",
+            threshold_days
+        ))
+        .color(0x5865F2)
+        .description(lines.join("\n"))
+        .footer(serenity::all::CreateEmbedFooter::new(format!(
+            "Count: {} • command: {} {}",
+            rows.len(),
+            UNHANDLED_COMMAND_PRIMARY,
+            threshold_days
+        )));
+
+    message
+        .channel_id
+        .send_message(&ctx.http, CreateMessage::new().embed(embed))
+        .await?;
+
+    Ok(true)
+}
+
+async fn handle_run_check_command(
+    ctx: &DiscordContext,
+    state: &MonitorState,
+    message: &Message,
+) -> Result<bool> {
+    if message.author.bot {
+        return Ok(false);
+    }
+
+    let Some(parsed) = parse_run_check_command(&message.content) else {
+        return Ok(false);
+    };
+    if let Err(usage_error) = parsed {
+        message
+            .channel_id
+            .say(&ctx.http, usage_error.to_string())
+            .await?;
+        return Ok(true);
+    }
+
+    let Some(guild_id) = message.guild_id else {
+        message
+            .channel_id
+            .say(
+                &ctx.http,
+                "This command can only be used inside a server channel.",
+            )
+            .await?;
+        return Ok(true);
+    };
+
+    let member = guild_id.member(&ctx.http, message.author.id).await?;
+    if !member_has_command_access(&member, state.cfg.command_role_id) {
+        let role_hint = state
+            .cfg
+            .command_role_id
+            .map(|role| format!("You need <@&{}> to use this command.", role.get()))
+            .unwrap_or_else(|| {
+                "You do not have access to this command (DISCORD_COMMAND_ROLE_ID).".to_string()
+            });
+        message
+            .channel_id
+            .say(&ctx.http, role_hint)
+            .await?;
+        return Ok(true);
+    }
+
+    message
+        .channel_id
+        .say(
+            &ctx.http,
+            "Running on-demand recruit check (full sync + alert scan)...",
+        )
+        .await?;
+
+    if let Err(e) = full_sync_members(&ctx.http, state).await {
+        message
+            .channel_id
+            .say(&ctx.http, format!("On-demand sync failed: {e}"))
+            .await?;
+        return Ok(true);
+    }
+
+    if let Err(e) = scan_and_send_alerts(&ctx.http, state).await {
+        message
+            .channel_id
+            .say(&ctx.http, format!("On-demand alert scan failed: {e}"))
+            .await?;
+        return Ok(true);
+    }
+
+    message
+        .channel_id
+        .say(&ctx.http, "On-demand recruit check completed.")
+        .await?;
 
     Ok(true)
 }

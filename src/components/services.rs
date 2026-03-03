@@ -59,24 +59,22 @@ pub fn Services() -> impl IntoView {
                             _ => "delay-300",
                         };
                         let card_extra = if service.flagship {
-                            "card-flagship sm:col-span-2 lg:col-span-1"
+                            "sm:col-span-2 lg:col-span-1"
                         } else {
                             ""
                         };
 
                         view! {
                             <div class=move || format!(
-                                "group relative bg-surface rounded-lg border border-border-subtle p-6 card-hover {} {}",
+                                "group relative bg-surface rounded-lg p-6 card-hover {} {}",
                                 card_extra,
                                 if visible.get() { format!("animate-fade-in-up {delay_class}") } else { "opacity-0".to_string() }
                             )>
-                                {service.flagship.then(|| view! {
-                                    <div class="absolute -top-px -left-px -right-px h-px bg-gradient-to-r from-transparent via-gold/40 to-transparent" />
-                                })}
+                                <div class="absolute -top-px -left-px -right-px h-px bg-gradient-to-r from-transparent via-gold/40 to-transparent" />
 
                                 <div class=format!(
                                     "w-10 h-10 rounded-lg flex items-center justify-center mb-4 {}",
-                                    if service.flagship { "bg-gold/10 text-gold" } else { "bg-border-subtle text-text-secondary group-hover:text-gold transition-colors" }
+                                    if service.flagship { "bg-gold/10 text-gold" } else { "bg-border-subtle text-text-secondary group-hover:text-enchant transition-colors" }
                                 )>
                                     <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
                                         <path stroke-linecap="round" stroke-linejoin="round" d=service.icon />
@@ -112,9 +110,7 @@ pub fn Services() -> impl IntoView {
                                     }.into_any()
                                 })}
 
-                                {service.flagship.then(|| view! {
-                                    <div class="absolute -bottom-px -left-px -right-px h-px bg-gradient-to-r from-transparent via-gold/20 to-transparent" />
-                                })}
+                                <div class="absolute -bottom-px -left-px -right-px h-px bg-gradient-to-r from-transparent via-gold/20 to-transparent" />
                             </div>
                         }
                     }).collect::<Vec<_>>()}

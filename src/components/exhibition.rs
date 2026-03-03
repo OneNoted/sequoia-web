@@ -263,6 +263,10 @@ pub fn Exhibition() -> impl IntoView {
     let ptr_origin = RwSignal::new((0.0_f64, 0.0_f64));
     let off_origin = RwSignal::new((0.0_f64, 0.0_f64));
     let did_move = RwSignal::new(false);
+    let last_ptr_time = RwSignal::new(0.0_f64);
+    let last_ptr_pos = RwSignal::new((0.0_f64, 0.0_f64));
+    let fling_vel = RwSignal::new((0.0_f64, 0.0_f64));
+    let inertia_idx = RwSignal::new(None::<usize>);
 
     Effect::new(move |_| {
         let Some(window) = web_sys::window() else {
@@ -355,6 +359,22 @@ pub fn Exhibition() -> impl IntoView {
                         did_move.set(true);
                     }
                     drag_offsets[idx].set((ox + dx, oy + dy));
+
+                    // Track velocity for momentum fling
+                    let now = js_sys::Date::now();
+                    let cx = e.client_x() as f64;
+                    let cy = e.client_y() as f64;
+                    let lt = last_ptr_time.get_untracked();
+                    if lt > 0.0 {
+                        let dt = (now - lt).max(1.0);
+                        let (lx, ly) = last_ptr_pos.get_untracked();
+                        let ivx = (cx - lx) / dt * 16.0;
+                        let ivy = (cy - ly) / dt * 16.0;
+                        let (pvx, pvy) = fling_vel.get_untracked();
+                        fling_vel.set((pvx * 0.4 + ivx * 0.6, pvy * 0.4 + ivy * 0.6));
+                    }
+                    last_ptr_pos.set((cx, cy));
+                    last_ptr_time.set(now);
                 }
             });
 
@@ -363,12 +383,59 @@ pub fn Exhibition() -> impl IntoView {
                 if let Some(idx) = active_idx.get_untracked() {
                     active_idx.set(None);
                     if did_move.get_untracked() {
-                        // Wait one frame for DOM to reflect final position,
-                        // then push any overlapping frames apart.
-                        set_timeout(
-                            move || resolve_collisions(idx, frame_refs, drag_offsets),
-                            std::time::Duration::from_millis(20),
-                        );
+                        let (vx, vy) = fling_vel.get_untracked();
+                        if vx.abs() > 0.5 || vy.abs() > 0.5 {
+                            // Fling with momentum
+                            inertia_idx.set(Some(idx));
+                            let vel = Rc::new(Cell::new((vx, vy)));
+                            let cb: Rc<Cell<Option<Closure<dyn FnMut(f64)>>>> =
+                                Rc::new(Cell::new(None));
+                            let cb2 = cb.clone();
+                            let vel2 = vel.clone();
+
+                            let anim = Closure::<dyn FnMut(f64)>::new(move |_ts: f64| {
+                                if inertia_idx.get_untracked() != Some(idx) {
+                                    cb2.set(None);
+                                    return;
+                                }
+                                let (mut vx, mut vy) = vel2.get();
+                                drag_offsets[idx].update(|(x, y)| {
+                                    *x += vx;
+                                    *y += vy;
+                                });
+                                vx *= 0.94;
+                                vy *= 0.94;
+                                vel2.set((vx, vy));
+
+                                if vx.abs() > 0.1 || vy.abs() > 0.1 {
+                                    if let Some(w) = web_sys::window() {
+                                        let c = cb2.take();
+                                        if let Some(ref f) = c {
+                                            let _ = w.request_animation_frame(
+                                                f.as_ref().unchecked_ref(),
+                                            );
+                                        }
+                                        cb2.set(c);
+                                    }
+                                } else {
+                                    inertia_idx.set(None);
+                                    resolve_collisions(idx, frame_refs, drag_offsets);
+                                    cb2.set(None);
+                                }
+                            });
+
+                            if let Some(w) = web_sys::window() {
+                                let _ = w.request_animation_frame(
+                                    anim.as_ref().unchecked_ref(),
+                                );
+                            }
+                            cb.set(Some(anim));
+                        } else {
+                            set_timeout(
+                                move || resolve_collisions(idx, frame_refs, drag_offsets),
+                                std::time::Duration::from_millis(20),
+                            );
+                        }
                     } else {
                         lightbox_idx.set(Some(idx));
                     }
@@ -465,11 +532,12 @@ pub fn Exhibition() -> impl IntoView {
                                 // complete and frame is not being actively dragged —
                                 // this makes collision pushes animate smoothly.
                                 let is_active = active_idx.get() == Some(i);
+                                let is_inertia = inertia_idx.get() == Some(i);
                                 let entrance_done = p >= 1.0;
-                                let transition = if !is_active && entrance_done {
+                                let transition = if !is_active && !is_inertia && entrance_done {
                                     "transition:transform 0.35s cubic-bezier(0.22,1,0.36,1),\
                                      box-shadow 0.45s ease,border-color 0.45s ease;"
-                                } else if !is_active {
+                                } else if !is_active && !is_inertia {
                                     "transition:box-shadow 0.45s ease,border-color 0.45s ease;"
                                 } else {
                                     ""
@@ -496,11 +564,14 @@ pub fn Exhibition() -> impl IntoView {
 
                             let on_down = move |e: web_sys::PointerEvent| {
                                 e.prevent_default();
+                                inertia_idx.set(None);
                                 active_idx.set(Some(i));
                                 ptr_origin
                                     .set((e.client_x() as f64, e.client_y() as f64));
                                 off_origin.set(offset.get_untracked());
                                 did_move.set(false);
+                                last_ptr_time.set(0.0);
+                                fling_vel.set((0.0, 0.0));
                                 let z = top_z.get_untracked() + 1;
                                 top_z.set(z);
                                 z_over.set(Some(z));

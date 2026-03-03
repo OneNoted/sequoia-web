@@ -230,27 +230,16 @@
    ═══════════════════════════════════════════════════════════════════ */
 
 .card-hover {
+  border: 1px solid rgba(245, 197, 66, 0.3);
   transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1),
               box-shadow 0.3s ease,
               border-color 0.3s ease;
 }
 
 .card-hover:hover {
-  transform: translateY(-4px);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3), 0 0 16px rgba(245, 197, 66, 0.08);
-  border-color: rgba(245, 197, 66, 0.2);
-}
-
-/* Gold-bordered flagship card */
-.card-flagship {
-  border: 1px solid rgba(245, 197, 66, 0.3);
-  transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1),
-              box-shadow 0.3s ease;
-}
-
-.card-flagship:hover {
   transform: translateY(-6px);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.4), 0 0 24px rgba(245, 197, 66, 0.15);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.4), 0 0 24px rgba(168, 85, 247, 0.15);
+  border-color: rgba(168, 85, 247, 0.5);
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -350,7 +339,7 @@
 
 .lightbox-nav:hover {
   background: rgba(35, 39, 56, 0.9);
-  border-color: rgba(245, 197, 66, 0.3);
+  border-color: rgba(168, 85, 247, 0.3);
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -397,10 +386,6 @@
   animation: chibi-scroll 300s linear infinite;
 }
 
-/* Pause on hover so users can inspect individual characters */
-.chibi-track:hover {
-  animation-play-state: paused;
-}
 
 .chibi-strip {
   height: 160px;
@@ -467,7 +452,7 @@
 
 .gallery-nav:hover {
   background: rgba(35, 39, 56, 0.95);
-  border-color: rgba(245, 197, 66, 0.3);
+  border-color: rgba(168, 85, 247, 0.3);
 }
 
 .gallery-nav-left { left: 0; }
@@ -598,8 +583,8 @@
 
 .filmstrip-item:hover {
   transform: translateY(-8px);
-  box-shadow: 0 12px 40px rgba(0,0,0,0.4), 0 0 16px rgba(245,197,66,0.08);
-  border-color: rgba(245,197,66,0.2);
+  box-shadow: 0 12px 40px rgba(0,0,0,0.4), 0 0 16px rgba(168,85,247,0.12);
+  border-color: rgba(168,85,247,0.35);
 }
 
 @media (max-width: 639px) {
@@ -698,7 +683,7 @@
   position: absolute;
   inset: -14px;
   border-radius: 1.25rem;
-  background: radial-gradient(ellipse at center, rgba(245,197,66,0.07) 0%, transparent 70%);
+  background: radial-gradient(ellipse at center, rgba(168,85,247,0.07) 0%, transparent 70%);
   z-index: -1;
   opacity: 0;
   transition: opacity 0.5s ease;
@@ -710,14 +695,14 @@
 }
 
 .exhibition-frame:hover {
-  border-color: rgba(245, 197, 66, 0.35);
+  border-color: rgba(168, 85, 247, 0.35);
   box-shadow:
     inset 0 1px 0 rgba(255,255,255,0.06),
     0 4px 12px rgba(0,0,0,0.5),
     0 16px 48px rgba(0,0,0,0.35),
-    0 0 40px rgba(245, 197, 66, 0.08),
-    0 0 80px rgba(245, 197, 66, 0.04),
-    0 0 0 1px rgba(245,197,66,0.15);
+    0 0 40px rgba(168, 85, 247, 0.08),
+    0 0 80px rgba(168, 85, 247, 0.04),
+    0 0 0 1px rgba(168,85,247,0.15);
 }
 
 .exhibition-frame:hover::before {
@@ -828,20 +813,16 @@
   color: var(--color-gold);
   text-decoration: none;
   padding: 0.75em 1.6em;
-  border: 1px solid rgba(245, 197, 66, 0.25);
-  border-radius: 2px;
+  border: none;
   background: transparent;
   text-shadow: 0 1px 0 rgba(0, 0, 0, 0.3);
-  transition: border-color 0.3s ease, background 0.3s ease,
-              color 0.3s ease, box-shadow 0.3s ease, transform 0.2s ease;
+  transition: color 0.3s ease, text-shadow 0.3s ease, transform 0.2s ease;
 }
 
 .apply-now-cta:hover {
   transform: translateY(-1px);
-  color: var(--color-gold-light);
-  border-color: rgba(245, 197, 66, 0.45);
-  background: rgba(245, 197, 66, 0.04);
-  box-shadow: 0 0 20px rgba(245, 197, 66, 0.06);
+  color: var(--color-enchant);
+  text-shadow: 0 0 16px rgba(168, 85, 247, 0.3), 0 1px 0 rgba(0, 0, 0, 0.3);
 }
 
 .apply-now-cta:active {
@@ -849,9 +830,8 @@
 }
 
 .apply-now-cta:focus-visible {
-  outline: 2px solid rgba(245, 197, 66, 0.55);
+  outline: 2px solid rgba(168, 85, 247, 0.55);
   outline-offset: 4px;
-  border-radius: 2px;
 }
 
 .recruit-sub {
@@ -1485,7 +1465,7 @@
 }
 
 .spell-card:hover {
-  border-color: rgba(245, 197, 66, 0.2);
+  border-color: rgba(168, 85, 247, 0.3);
 }
 
 /* Warning badge */
