@@ -555,37 +555,29 @@
 }
 
 @media (max-width: 639px) {
-    .officer-parade {
-      overflow-x: auto;
-      overflow-y: hidden;
-      mask-image: none;
-      -webkit-mask-image: none;
-      -webkit-overflow-scrolling: touch;
-      scrollbar-width: none;
-      cursor: default;
-      padding-top: 0.25rem;
-      padding-bottom: 0.25rem;
-    }
-    .officer-parade::-webkit-scrollbar { display: none; }
-    .officer-track { gap: 0.75rem; padding: 0 0.5rem 0.25rem; will-change: auto; }
-    .officer-card { height: auto; min-height: 148px; }
+    .officer-card { height: 148px; }
+    .officer-track { gap: 0.75rem; }
+    .officer-parade { padding-top: 0.25rem; padding-bottom: 0.25rem; }
 }
 
 @media (hover: none), (pointer: coarse) {
-  .officer-identity,
+  .officer-card:hover.rank-owner,
+  .officer-card:hover.rank-chief,
+  .officer-card:hover.rank-strategist {
+    box-shadow: none;
+  }
+
   .officer-card:hover .officer-identity {
     transform: none;
     margin-bottom: 0;
   }
 
-  .officer-stats,
   .officer-card:hover .officer-stats {
-    grid-template-rows: 1fr;
+    grid-template-rows: 0fr;
   }
 
-  .officer-stats-inner,
   .officer-card:hover .officer-stats-inner {
-    opacity: 1;
+    opacity: 0;
     transition: none;
   }
 }

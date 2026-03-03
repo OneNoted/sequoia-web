@@ -66,16 +66,6 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
             return;
         };
 
-        // On touch/mobile, use native horizontal scrolling for a smoother UX.
-        let use_native_mobile_scroll = window
-            .match_media("(max-width: 639px), (hover: none), (pointer: coarse)")
-            .ok()
-            .flatten()
-            .is_some_and(|m| m.matches());
-        if use_native_mobile_scroll {
-            return;
-        }
-
         let speed_px_per_sec = match direction {
             ScrollDirection::Ltr => 42.0,
             ScrollDirection::Rtl => -42.0,
@@ -85,6 +75,7 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let pos = Rc::new(Cell::new(0.0f64));
         let dragging = Rc::new(Cell::new(false));
         let drag_start_x = Rc::new(Cell::new(0i32));
+        let drag_start_y = Rc::new(Cell::new(0i32));
         let drag_start_pos = Rc::new(Cell::new(0.0f64));
 
         // Helper: get half-width (one copy's worth of content)
@@ -228,6 +219,64 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let _ =
             window.add_event_listener_with_callback("mouseup", mouseup.as_ref().unchecked_ref());
 
+        // --- Touch drag ---
+        let container_ts = container.clone();
+        let dragging_ts = dragging.clone();
+        let dx_ts = drag_start_x.clone();
+        let dy_ts = drag_start_y.clone();
+        let dp_ts = drag_start_pos.clone();
+        let pos_ts = pos.clone();
+        let touchstart =
+            Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |e: web_sys::TouchEvent| {
+                if let Some(touch) = e.touches().get(0) {
+                    dragging_ts.set(true);
+                    dx_ts.set(touch.client_x());
+                    dy_ts.set(touch.client_y());
+                    dp_ts.set(pos_ts.get());
+                    let _ = container_ts.class_list().add_1("is-dragging");
+                }
+            });
+        let _ = container
+            .add_event_listener_with_callback("touchstart", touchstart.as_ref().unchecked_ref());
+
+        let dragging_tm = dragging.clone();
+        let dx_tm = drag_start_x.clone();
+        let dy_tm = drag_start_y.clone();
+        let dp_tm = drag_start_pos.clone();
+        let pos_tm = pos.clone();
+        let half_tm = half_width.clone();
+        let apply_tm = apply.clone();
+        let touchmove =
+            Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |e: web_sys::TouchEvent| {
+                if !dragging_tm.get() {
+                    return;
+                }
+                if let Some(touch) = e.touches().get(0) {
+                    let delta_x = touch.client_x() - dx_tm.get();
+                    let delta_y = touch.client_y() - dy_tm.get();
+                    // Intercept only predominantly-horizontal drags.
+                    if delta_x.abs() > 4 && delta_x.abs() > delta_y.abs() {
+                        e.prevent_default();
+                    }
+                    let half = half_tm();
+                    let p = wrap_position(dp_tm.get() - delta_x as f64, half);
+                    pos_tm.set(p);
+                    apply_tm(p);
+                }
+            });
+        let _ = container
+            .add_event_listener_with_callback("touchmove", touchmove.as_ref().unchecked_ref());
+
+        let container_te = container.clone();
+        let dragging_te = dragging.clone();
+        let touchend =
+            Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |_: web_sys::TouchEvent| {
+                dragging_te.set(false);
+                let _ = container_te.class_list().remove_1("is-dragging");
+            });
+        let _ =
+            window.add_event_listener_with_callback("touchend", touchend.as_ref().unchecked_ref());
+
         let window = SendWrapper::new(window);
         let raf_id = SendWrapper::new(raf_id);
         let raf_loop = SendWrapper::new(raf_loop);
@@ -237,6 +286,9 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let mousedown = SendWrapper::new(mousedown);
         let mousemove = SendWrapper::new(mousemove);
         let mouseup = SendWrapper::new(mouseup);
+        let touchstart = SendWrapper::new(touchstart);
+        let touchmove = SendWrapper::new(touchmove);
+        let touchend = SendWrapper::new(touchend);
         let last_step = SendWrapper::new(last_step);
 
         on_cleanup(move || {
@@ -261,6 +313,16 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
             );
             let _ = window
                 .remove_event_listener_with_callback("mouseup", mouseup.as_ref().unchecked_ref());
+            let _ = container.remove_event_listener_with_callback(
+                "touchstart",
+                touchstart.as_ref().unchecked_ref(),
+            );
+            let _ = container.remove_event_listener_with_callback(
+                "touchmove",
+                touchmove.as_ref().unchecked_ref(),
+            );
+            let _ = window
+                .remove_event_listener_with_callback("touchend", touchend.as_ref().unchecked_ref());
         });
     });
 
