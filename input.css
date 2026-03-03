@@ -478,6 +478,7 @@
   mask-image: linear-gradient(to right, transparent 0%, black 6%, black 94%, transparent 100%);
   -webkit-mask-image: linear-gradient(to right, transparent 0%, black 6%, black 94%, transparent 100%);
   cursor: grab;
+  touch-action: pan-y;
   user-select: none;
   -webkit-user-select: none;
 }

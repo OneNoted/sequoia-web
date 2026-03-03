@@ -118,6 +118,8 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let raf_id_loop = raf_id.clone();
         let last_ts = Rc::new(Cell::new(None::<f64>));
         let last_ts_loop = last_ts.clone();
+        let last_step = Rc::new(Cell::new(None::<f64>));
+        let last_step_loop = last_step.clone();
 
         let pos_auto = pos.clone();
         let dragging_auto = dragging.clone();
@@ -129,19 +131,28 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let raf_loop: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
         let raf_loop_clone = raf_loop.clone();
         *raf_loop.borrow_mut() = Some(Closure::<dyn FnMut(f64)>::new(move |ts: f64| {
-            let dt_ms = match last_ts_loop.get() {
+            let frame_dt_ms = match last_ts_loop.get() {
                 Some(prev) => (ts - prev).clamp(0.0, 64.0),
                 None => 16.0,
             };
             last_ts_loop.set(Some(ts));
 
             if !dragging_auto.get() && visible_auto.get() {
-                let half = half_auto();
-                if half > 0.0 {
-                    let delta = speed_px_per_sec * (dt_ms / 1000.0);
-                    let p = wrap_position(pos_auto.get() + delta, half);
-                    pos_auto.set(p);
-                    apply_auto(p);
+                // Only step marquee movement around 30 FPS to cut per-frame CPU work.
+                let should_step = match last_step_loop.get() {
+                    Some(prev) => ts - prev >= 33.0,
+                    None => true,
+                };
+                if should_step {
+                    last_step_loop.set(Some(ts));
+                    let half = half_auto();
+                    if half > 0.0 {
+                        let step_dt_ms = frame_dt_ms.max(33.0).min(100.0);
+                        let delta = speed_px_per_sec * (step_dt_ms / 1000.0);
+                        let p = wrap_position(pos_auto.get() + delta, half);
+                        pos_auto.set(p);
+                        apply_auto(p);
+                    }
                 }
             }
 
@@ -207,53 +218,6 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let _ =
             window.add_event_listener_with_callback("mouseup", mouseup.as_ref().unchecked_ref());
 
-        // --- Touch drag ---
-        let dragging_ts = dragging.clone();
-        let dx_ts = drag_start_x.clone();
-        let dp_ts = drag_start_pos.clone();
-        let pos_ts = pos.clone();
-        let touchstart =
-            Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |e: web_sys::TouchEvent| {
-                if let Some(touch) = e.touches().get(0) {
-                    dragging_ts.set(true);
-                    dx_ts.set(touch.client_x());
-                    dp_ts.set(pos_ts.get());
-                }
-            });
-        let _ = container
-            .add_event_listener_with_callback("touchstart", touchstart.as_ref().unchecked_ref());
-
-        let dragging_tm = dragging.clone();
-        let dx_tm = drag_start_x.clone();
-        let dp_tm = drag_start_pos.clone();
-        let pos_tm = pos.clone();
-        let half_tm = half_width.clone();
-        let apply_tm = apply.clone();
-        let touchmove =
-            Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |e: web_sys::TouchEvent| {
-                if !dragging_tm.get() {
-                    return;
-                }
-                if let Some(touch) = e.touches().get(0) {
-                    let delta = touch.client_x() - dx_tm.get();
-                    let half = half_tm();
-                    let p = wrap_position(dp_tm.get() - delta as f64, half);
-                    pos_tm.set(p);
-                    apply_tm(p);
-                }
-            });
-        let _ = container
-            .add_event_listener_with_callback("touchmove", touchmove.as_ref().unchecked_ref());
-
-        let dragging_te = dragging.clone();
-        let container_te = container.clone();
-        let touchend =
-            Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |_: web_sys::TouchEvent| {
-                dragging_te.set(false);
-                let _ = container_te.class_list().remove_1("is-dragging");
-            });
-        let _ =
-            window.add_event_listener_with_callback("touchend", touchend.as_ref().unchecked_ref());
         let window = SendWrapper::new(window);
         let raf_id = SendWrapper::new(raf_id);
         let raf_loop = SendWrapper::new(raf_loop);
@@ -263,15 +227,14 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let mousedown = SendWrapper::new(mousedown);
         let mousemove = SendWrapper::new(mousemove);
         let mouseup = SendWrapper::new(mouseup);
-        let touchstart = SendWrapper::new(touchstart);
-        let touchmove = SendWrapper::new(touchmove);
-        let touchend = SendWrapper::new(touchend);
+        let last_step = SendWrapper::new(last_step);
 
         on_cleanup(move || {
             if let Some(id) = raf_id.get() {
                 let _ = window.cancel_animation_frame(id);
             }
             raf_loop.borrow_mut().take();
+            last_step.set(None);
 
             if let Some(obs) = observer.as_ref() {
                 obs.disconnect();
@@ -288,16 +251,6 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
             );
             let _ = window
                 .remove_event_listener_with_callback("mouseup", mouseup.as_ref().unchecked_ref());
-            let _ = container.remove_event_listener_with_callback(
-                "touchstart",
-                touchstart.as_ref().unchecked_ref(),
-            );
-            let _ = container.remove_event_listener_with_callback(
-                "touchmove",
-                touchmove.as_ref().unchecked_ref(),
-            );
-            let _ = window
-                .remove_event_listener_with_callback("touchend", touchend.as_ref().unchecked_ref());
         });
     });
 
