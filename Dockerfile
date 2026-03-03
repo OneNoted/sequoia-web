@@ -35,11 +35,15 @@ ENV CARGO_TARGET_DIR=/build/target
 FROM server-chef AS server-planner
 COPY server/ server/
 COPY shared/ shared/
-RUN cargo chef prepare --recipe-path server-recipe.json --manifest-path server/Cargo.toml
+WORKDIR /build/server
+RUN cargo chef prepare --recipe-path /build/server-recipe.json
 
 FROM server-chef AS server-cook
 COPY --from=server-planner /build/server-recipe.json server-recipe.json
-RUN cargo chef cook --release --recipe-path server-recipe.json --manifest-path server/Cargo.toml
+COPY server/ server/
+COPY shared/ shared/
+WORKDIR /build/server
+RUN cargo chef cook --release --recipe-path /build/server-recipe.json
 
 FROM server-cook AS server-build
 COPY server/ server/
