@@ -1,6 +1,6 @@
 pub mod chibi_parade;
-pub mod footer;
 pub mod exhibition;
+pub mod footer;
 pub mod hero;
 pub mod home;
 pub mod members;

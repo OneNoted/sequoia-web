@@ -1,4 +1,5 @@
 use leptos::prelude::*;
+use send_wrapper::SendWrapper;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
@@ -15,14 +16,19 @@ pub fn Nav() -> impl IntoView {
         let Some(window) = web_sys::window() else {
             return;
         };
+        let cleanup_window = window.clone();
         let handler = Closure::<dyn Fn()>::new(move || {
             if menu_open.get_untracked() {
                 menu_open.set(false);
             }
         });
-        let _ = window
-            .add_event_listener_with_callback("scroll", handler.as_ref().unchecked_ref());
-        handler.forget();
+        let _ = window.add_event_listener_with_callback("scroll", handler.as_ref().unchecked_ref());
+        let cleanup_window = SendWrapper::new(cleanup_window);
+        let handler = SendWrapper::new(handler);
+        on_cleanup(move || {
+            let _ = cleanup_window
+                .remove_event_listener_with_callback("scroll", handler.as_ref().unchecked_ref());
+        });
     });
 
     let nav_link_class = "text-sm font-display tracking-wide text-text-secondary hover:text-text-primary transition-colors uppercase";

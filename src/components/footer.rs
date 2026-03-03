@@ -9,10 +9,12 @@ pub fn Footer() -> impl IntoView {
                     <div class="space-y-3">
                         <div class="flex items-center gap-3">
                             <img
-                                src="/images/sequoia-logo.png"
+                                src="/images/sequoia-logo.avif"
                                 alt="Sequoia"
                                 class="w-8 h-8"
                                 style="image-rendering: pixelated;"
+                                loading="lazy"
+                                decoding="async"
                             />
                             <span class="font-display text-base text-text-primary tracking-widest uppercase">
                                 "Sequoia"

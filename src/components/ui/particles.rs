@@ -1,4 +1,8 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
 use leptos::prelude::*;
+use send_wrapper::SendWrapper;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
@@ -15,116 +19,164 @@ pub fn ParticleCanvas() -> impl IntoView {
             return;
         };
 
-        let w = window
-            .inner_width()
-            .ok()
-            .and_then(|v| v.as_f64())
-            .unwrap_or(1200.0) as u32;
-        let h = window
-            .inner_height()
-            .ok()
-            .and_then(|v| v.as_f64())
-            .unwrap_or(800.0) as u32;
-        canvas.set_width(w);
-        canvas.set_height(h);
-
-        let ctx = canvas
-            .get_context("2d")
-            .ok()
-            .flatten()
-            .and_then(|c| c.dyn_into::<web_sys::CanvasRenderingContext2d>().ok());
-        let Some(ctx) = ctx else { return };
-
-        // Check reduced motion preference
         let reduced_motion = window
             .match_media("(prefers-reduced-motion: reduce)")
             .ok()
             .flatten()
             .map(|mql| mql.matches())
             .unwrap_or(false);
-
         if reduced_motion {
             return;
         }
 
-        let particle_count = if w < 640 { 20usize } else { 40usize };
-        let w_f = w as f64;
-        let h_f = h as f64;
+        let Some(ctx) = canvas
+            .get_context("2d")
+            .ok()
+            .flatten()
+            .and_then(|c| c.dyn_into::<web_sys::CanvasRenderingContext2d>().ok())
+        else {
+            return;
+        };
+
+        let dpr = window.device_pixel_ratio().clamp(1.0, 1.5);
+        let size = Rc::new(Cell::new((1200.0f64, 800.0f64)));
+
+        let resize_canvas = {
+            let canvas = canvas.clone();
+            let window = window.clone();
+            let size = size.clone();
+            move || {
+                let w = window
+                    .inner_width()
+                    .ok()
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(1200.0);
+                let h = window
+                    .inner_height()
+                    .ok()
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(800.0);
+
+                size.set((w, h));
+                canvas.set_width((w * dpr) as u32);
+                canvas.set_height((h * dpr) as u32);
+            }
+        };
+        resize_canvas();
+
+        let (w0, h0) = size.get();
+        let particle_count = if w0 < 640.0 { 14usize } else { 28usize };
 
         // Particle state: [x, y, vx, vy, size, phase]
-        let particles = std::rc::Rc::new(std::cell::RefCell::new(
+        let particles = Rc::new(RefCell::new(
             (0..particle_count)
                 .map(|i| {
                     let seed = i as f64 * 7.31;
                     [
-                        (seed * 13.37) % w_f,
-                        (seed * 9.71) % h_f,
-                        (seed * 3.14).sin() * 0.3,
-                        -0.15 - ((seed * 2.17).cos().abs() * 0.25),
-                        1.5 + (seed * 1.41) % 2.5,
+                        (seed * 13.37) % w0,
+                        (seed * 9.71) % h0,
+                        (seed * 3.14).sin() * 0.25,
+                        -0.12 - ((seed * 2.17).cos().abs() * 0.2),
+                        1.2 + (seed * 1.41) % 2.1,
                         seed % 6.28,
                     ]
                 })
                 .collect::<Vec<[f64; 6]>>(),
         ));
 
-        let start_time = js_sys::Date::now();
+        let raf_id = Rc::new(Cell::new(None::<i32>));
+        let raf_id_loop = raf_id.clone();
+        let last_draw = Rc::new(Cell::new(0.0f64));
+        let last_draw_loop = last_draw.clone();
 
-        let animate: std::rc::Rc<std::cell::RefCell<Option<Closure<dyn Fn()>>>> =
-            std::rc::Rc::new(std::cell::RefCell::new(None));
-        let animate_clone = animate.clone();
-        let particles_clone = particles.clone();
+        let ctx_loop = ctx.clone();
+        let particles_loop = particles.clone();
+        let size_loop = size.clone();
+        let window_loop = window.clone();
 
-        *animate.borrow_mut() = Some(Closure::new(move || {
-            let t = (js_sys::Date::now() - start_time) / 1000.0;
-            ctx.clear_rect(0.0, 0.0, w_f, h_f);
+        let anim: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
+        let anim_clone = anim.clone();
+        *anim.borrow_mut() = Some(Closure::<dyn FnMut(f64)>::new(move |ts: f64| {
+            // Throttle to ~30 FPS.
+            if ts - last_draw_loop.get() < 33.0 {
+                if let Some(cb) = anim_clone.borrow().as_ref() {
+                    if let Ok(id) = window_loop.request_animation_frame(cb.as_ref().unchecked_ref())
+                    {
+                        raf_id_loop.set(Some(id));
+                    }
+                }
+                return;
+            }
+            last_draw_loop.set(ts);
 
-            let mut parts = particles_clone.borrow_mut();
+            let (w, h) = size_loop.get();
+            ctx_loop.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0).ok();
+            ctx_loop.clear_rect(0.0, 0.0, w, h);
+
+            let t = ts / 1000.0;
+            let mut parts = particles_loop.borrow_mut();
             for p in parts.iter_mut() {
                 p[0] += p[2];
                 p[1] += p[3];
 
                 if p[0] < -10.0 {
-                    p[0] = w_f + 10.0;
+                    p[0] = w + 10.0;
                 }
-                if p[0] > w_f + 10.0 {
+                if p[0] > w + 10.0 {
                     p[0] = -10.0;
                 }
                 if p[1] < -10.0 {
-                    p[1] = h_f + 10.0;
+                    p[1] = h + 10.0;
                 }
 
-                let opacity = 0.15 + 0.45 * ((t * 0.8 + p[5]).sin() * 0.5 + 0.5);
+                let opacity = 0.12 + 0.38 * ((t * 0.8 + p[5]).sin() * 0.5 + 0.5);
                 let size = p[4];
 
-                ctx.set_global_alpha(opacity * 0.3);
-                ctx.set_fill_style_str("rgba(245,197,66,1)");
-                ctx.begin_path();
-                let _ = ctx.arc(p[0], p[1], size * 2.5, 0.0, std::f64::consts::TAU);
-                ctx.fill();
+                ctx_loop.set_global_alpha(opacity * 0.3);
+                ctx_loop.set_fill_style_str("rgba(245,197,66,1)");
+                ctx_loop.begin_path();
+                let _ = ctx_loop.arc(p[0], p[1], size * 2.2, 0.0, std::f64::consts::TAU);
+                ctx_loop.fill();
 
-                ctx.set_global_alpha(opacity);
-                ctx.begin_path();
-                let _ = ctx.arc(p[0], p[1], size, 0.0, std::f64::consts::TAU);
-                ctx.fill();
+                ctx_loop.set_global_alpha(opacity);
+                ctx_loop.begin_path();
+                let _ = ctx_loop.arc(p[0], p[1], size, 0.0, std::f64::consts::TAU);
+                ctx_loop.fill();
             }
-            ctx.set_global_alpha(1.0);
+            ctx_loop.set_global_alpha(1.0);
 
-            if let Some(window) = web_sys::window() {
-                if let Some(cb) = animate_clone.borrow().as_ref() {
-                    let _ = window.request_animation_frame(cb.as_ref().unchecked_ref());
+            if let Some(cb) = anim_clone.borrow().as_ref() {
+                if let Ok(id) = window_loop.request_animation_frame(cb.as_ref().unchecked_ref()) {
+                    raf_id_loop.set(Some(id));
                 }
             }
         }));
 
-        if let Some(cb) = animate.borrow().as_ref() {
-            let _ = window.request_animation_frame(cb.as_ref().unchecked_ref());
+        if let Some(cb) = anim.borrow().as_ref() {
+            if let Ok(id) = window.request_animation_frame(cb.as_ref().unchecked_ref()) {
+                raf_id.set(Some(id));
+            }
         }
 
-        // Leak the closure so it persists
-        if let Some(cb) = animate.borrow_mut().take() {
-            cb.forget();
-        }
+        let resize_handler = Closure::<dyn Fn()>::new(move || resize_canvas());
+        let _ = window
+            .add_event_listener_with_callback("resize", resize_handler.as_ref().unchecked_ref());
+        let window = SendWrapper::new(window);
+        let raf_id = SendWrapper::new(raf_id);
+        let anim = SendWrapper::new(anim);
+        let resize_handler = SendWrapper::new(resize_handler);
+
+        on_cleanup(move || {
+            if let Some(id) = raf_id.get() {
+                let _ = window.cancel_animation_frame(id);
+            }
+            anim.borrow_mut().take();
+
+            let _ = window.remove_event_listener_with_callback(
+                "resize",
+                resize_handler.as_ref().unchecked_ref(),
+            );
+        });
     });
 
     view! {

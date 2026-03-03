@@ -10,9 +10,7 @@
     <link data-trunk rel="copy-dir" href="public/images" />
     <link data-trunk rel="copy-file" href="officers.toml" />
     <link rel="preload" href="/fonts/minecraft-regular.otf" as="font" type="font/otf" crossorigin />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="preload" href="/images/fruma_banner.avif" as="image" type="image/avif" fetchpriority="high" />
     <style>
       @font-face {
         font-family: "Minecraft";
@@ -46,7 +44,7 @@
       body {
         background: #0c0e17;
         color: #e2e0d8;
-        font-family: "Inter", system-ui, sans-serif;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
       }
       #app-loading-shell {
         position: fixed;
@@ -82,7 +80,7 @@
       }
       .shell-step {
         margin: 2px 0 0;
-        font-family: "Inter", system-ui, sans-serif;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
         font-size: 0.75rem;
         color: #9a9590;
       }

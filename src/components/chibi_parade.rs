@@ -27,11 +27,14 @@ pub fn ChibiParade() -> impl IntoView {
                     <div class="chibi-track">
                         {(0..6).map(|i| view! {
                             <img
-                                src="/images/nol_chibi_rush_all.png"
+                                src="/images/nol_chibi_rush_all.avif"
                                 alt=""
                                 class="chibi-strip"
                                 draggable="false"
                                 aria-hidden={if i > 0 { "true" } else { "false" }}
+                                loading="lazy"
+                                decoding="async"
+                                fetchpriority="low"
                             />
                         }).collect::<Vec<_>>()}
                     </div>

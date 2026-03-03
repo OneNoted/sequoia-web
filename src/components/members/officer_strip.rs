@@ -1,5 +1,6 @@
 use leptos::prelude::*;
-use std::cell::Cell;
+use send_wrapper::SendWrapper;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
@@ -20,6 +21,17 @@ pub struct OfficerData {
 pub enum ScrollDirection {
     Ltr,
     Rtl,
+}
+
+fn wrap_position(p: f64, half: f64) -> f64 {
+    if half <= 0.0 {
+        return 0.0;
+    }
+    let mut v = p % half;
+    if v < 0.0 {
+        v += half;
+    }
+    v
 }
 
 #[component]
@@ -50,11 +62,13 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let Some(track) = track_ref.get() else { return };
         let container: web_sys::HtmlElement = (*container).clone().into();
         let track: web_sys::HtmlElement = (*track).clone().into();
-        let window = web_sys::window().unwrap();
+        let Some(window) = web_sys::window() else {
+            return;
+        };
 
-        let speed = match direction {
-            ScrollDirection::Ltr => 0.7,
-            ScrollDirection::Rtl => -0.7,
+        let speed_px_per_sec = match direction {
+            ScrollDirection::Ltr => 42.0,
+            ScrollDirection::Rtl => -42.0,
         };
 
         // Shared state via Rc<Cell> (single-threaded JS)
@@ -67,49 +81,83 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let track_hw = track.clone();
         let half_width = move || track_hw.scroll_width() as f64 / 2.0;
 
-        // Helper: wrap position into [0, half) range
-        let wrap = |p: f64, half: f64| -> f64 {
-            if half <= 0.0 {
-                return 0.0;
-            }
-            let mut v = p % half;
-            if v < 0.0 {
-                v += half;
-            }
-            v
-        };
-
         // Helper: apply position to track transform
         let track_apply = track.clone();
         let apply = move |p: f64| {
-            track_apply
+            let _ = track_apply
                 .style()
-                .set_property("transform", &format!("translateX({}px)", -p))
-                .ok();
+                .set_property("transform", &format!("translateX({}px)", -p));
         };
 
-        // --- Auto-scroll via setInterval (~60fps) ---
+        // Pause auto-scroll when strip is out of viewport.
+        let is_visible = Rc::new(Cell::new(true));
+        let is_visible_sig = is_visible.clone();
+        let io_cb = Closure::<dyn Fn(js_sys::Array, web_sys::IntersectionObserver)>::new(
+            move |entries: js_sys::Array, _observer: web_sys::IntersectionObserver| {
+                for entry in entries.iter() {
+                    if let Ok(e) = entry.dyn_into::<web_sys::IntersectionObserverEntry>() {
+                        is_visible_sig.set(e.is_intersecting());
+                    }
+                }
+            },
+        );
+        let io_opts = web_sys::IntersectionObserverInit::new();
+        io_opts.set_threshold(&wasm_bindgen::JsValue::from_f64(0.05));
+        let observer = web_sys::IntersectionObserver::new_with_options(
+            io_cb.as_ref().unchecked_ref(),
+            &io_opts,
+        )
+        .ok();
+        if let Some(obs) = observer.as_ref() {
+            let container_el: web_sys::Element = container.clone().into();
+            obs.observe(&container_el);
+        }
+
+        // Auto-scroll via requestAnimationFrame.
+        let raf_id = Rc::new(Cell::new(None::<i32>));
+        let raf_id_loop = raf_id.clone();
+        let last_ts = Rc::new(Cell::new(None::<f64>));
+        let last_ts_loop = last_ts.clone();
+
         let pos_auto = pos.clone();
         let dragging_auto = dragging.clone();
         let half_auto = half_width.clone();
         let apply_auto = apply.clone();
-        let auto_cb = Closure::<dyn Fn()>::new(move || {
-            if dragging_auto.get() {
-                return;
+        let visible_auto = is_visible.clone();
+        let window_for_loop = window.clone();
+
+        let raf_loop: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
+        let raf_loop_clone = raf_loop.clone();
+        *raf_loop.borrow_mut() = Some(Closure::<dyn FnMut(f64)>::new(move |ts: f64| {
+            let dt_ms = match last_ts_loop.get() {
+                Some(prev) => (ts - prev).clamp(0.0, 64.0),
+                None => 16.0,
+            };
+            last_ts_loop.set(Some(ts));
+
+            if !dragging_auto.get() && visible_auto.get() {
+                let half = half_auto();
+                if half > 0.0 {
+                    let delta = speed_px_per_sec * (dt_ms / 1000.0);
+                    let p = wrap_position(pos_auto.get() + delta, half);
+                    pos_auto.set(p);
+                    apply_auto(p);
+                }
             }
-            let half = half_auto();
-            if half <= 0.0 {
-                return;
+
+            if let Some(cb) = raf_loop_clone.borrow().as_ref() {
+                if let Ok(id) = window_for_loop.request_animation_frame(cb.as_ref().unchecked_ref())
+                {
+                    raf_id_loop.set(Some(id));
+                }
             }
-            let p = wrap(pos_auto.get() + speed, half);
-            pos_auto.set(p);
-            apply_auto(p);
-        });
-        let _ = window.set_interval_with_callback_and_timeout_and_arguments_0(
-            auto_cb.as_ref().unchecked_ref(),
-            16,
-        );
-        auto_cb.forget();
+        }));
+
+        if let Some(cb) = raf_loop.borrow().as_ref() {
+            if let Ok(id) = window.request_animation_frame(cb.as_ref().unchecked_ref()) {
+                raf_id.set(Some(id));
+            }
+        }
 
         // --- Mouse drag ---
         let container_md = container.clone();
@@ -123,12 +171,10 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
                 dragging_md.set(true);
                 dx_md.set(e.client_x());
                 dp_md.set(pos_md.get());
-                container_md.class_list().add_1("is-dragging").ok();
+                let _ = container_md.class_list().add_1("is-dragging");
             });
-        container
-            .add_event_listener_with_callback("mousedown", mousedown.as_ref().unchecked_ref())
-            .ok();
-        mousedown.forget();
+        let _ = container
+            .add_event_listener_with_callback("mousedown", mousedown.as_ref().unchecked_ref());
 
         let dragging_mm = dragging.clone();
         let dx_mm = drag_start_x.clone();
@@ -143,27 +189,23 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
                 }
                 let delta = e.client_x() - dx_mm.get();
                 let half = half_mm();
-                let p = wrap(dp_mm.get() - delta as f64, half);
+                let p = wrap_position(dp_mm.get() - delta as f64, half);
                 pos_mm.set(p);
                 apply_mm(p);
             });
-        window
-            .add_event_listener_with_callback("mousemove", mousemove.as_ref().unchecked_ref())
-            .ok();
-        mousemove.forget();
+        let _ = window
+            .add_event_listener_with_callback("mousemove", mousemove.as_ref().unchecked_ref());
 
         let container_mu = container.clone();
         let dragging_mu = dragging.clone();
         let mouseup = Closure::<dyn Fn(web_sys::MouseEvent)>::new(move |_: web_sys::MouseEvent| {
             if dragging_mu.get() {
                 dragging_mu.set(false);
-                container_mu.class_list().remove_1("is-dragging").ok();
+                let _ = container_mu.class_list().remove_1("is-dragging");
             }
         });
-        window
-            .add_event_listener_with_callback("mouseup", mouseup.as_ref().unchecked_ref())
-            .ok();
-        mouseup.forget();
+        let _ =
+            window.add_event_listener_with_callback("mouseup", mouseup.as_ref().unchecked_ref());
 
         // --- Touch drag ---
         let dragging_ts = dragging.clone();
@@ -178,10 +220,8 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
                     dp_ts.set(pos_ts.get());
                 }
             });
-        container
-            .add_event_listener_with_callback("touchstart", touchstart.as_ref().unchecked_ref())
-            .ok();
-        touchstart.forget();
+        let _ = container
+            .add_event_listener_with_callback("touchstart", touchstart.as_ref().unchecked_ref());
 
         let dragging_tm = dragging.clone();
         let dx_tm = drag_start_x.clone();
@@ -197,25 +237,68 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
                 if let Some(touch) = e.touches().get(0) {
                     let delta = touch.client_x() - dx_tm.get();
                     let half = half_tm();
-                    let p = wrap(dp_tm.get() - delta as f64, half);
+                    let p = wrap_position(dp_tm.get() - delta as f64, half);
                     pos_tm.set(p);
                     apply_tm(p);
                 }
             });
-        container
-            .add_event_listener_with_callback("touchmove", touchmove.as_ref().unchecked_ref())
-            .ok();
-        touchmove.forget();
+        let _ = container
+            .add_event_listener_with_callback("touchmove", touchmove.as_ref().unchecked_ref());
 
         let dragging_te = dragging.clone();
+        let container_te = container.clone();
         let touchend =
             Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |_: web_sys::TouchEvent| {
                 dragging_te.set(false);
+                let _ = container_te.class_list().remove_1("is-dragging");
             });
-        window
-            .add_event_listener_with_callback("touchend", touchend.as_ref().unchecked_ref())
-            .ok();
-        touchend.forget();
+        let _ =
+            window.add_event_listener_with_callback("touchend", touchend.as_ref().unchecked_ref());
+        let window = SendWrapper::new(window);
+        let raf_id = SendWrapper::new(raf_id);
+        let raf_loop = SendWrapper::new(raf_loop);
+        let observer = SendWrapper::new(observer);
+        let io_cb = SendWrapper::new(io_cb);
+        let container = SendWrapper::new(container);
+        let mousedown = SendWrapper::new(mousedown);
+        let mousemove = SendWrapper::new(mousemove);
+        let mouseup = SendWrapper::new(mouseup);
+        let touchstart = SendWrapper::new(touchstart);
+        let touchmove = SendWrapper::new(touchmove);
+        let touchend = SendWrapper::new(touchend);
+
+        on_cleanup(move || {
+            if let Some(id) = raf_id.get() {
+                let _ = window.cancel_animation_frame(id);
+            }
+            raf_loop.borrow_mut().take();
+
+            if let Some(obs) = observer.as_ref() {
+                obs.disconnect();
+            }
+            drop(io_cb);
+
+            let _ = container.remove_event_listener_with_callback(
+                "mousedown",
+                mousedown.as_ref().unchecked_ref(),
+            );
+            let _ = window.remove_event_listener_with_callback(
+                "mousemove",
+                mousemove.as_ref().unchecked_ref(),
+            );
+            let _ = window
+                .remove_event_listener_with_callback("mouseup", mouseup.as_ref().unchecked_ref());
+            let _ = container.remove_event_listener_with_callback(
+                "touchstart",
+                touchstart.as_ref().unchecked_ref(),
+            );
+            let _ = container.remove_event_listener_with_callback(
+                "touchmove",
+                touchmove.as_ref().unchecked_ref(),
+            );
+            let _ = window
+                .remove_event_listener_with_callback("touchend", touchend.as_ref().unchecked_ref());
+        });
     });
 
     view! {

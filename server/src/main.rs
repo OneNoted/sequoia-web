@@ -6,6 +6,7 @@ mod state;
 use axum::routing::get;
 use axum::{Json, Router};
 use sqlx::postgres::PgPoolOptions;
+use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -98,6 +99,7 @@ async fn main() {
     let app = Router::new()
         .nest("/api", api_routes)
         .fallback_service(spa_fallback)
+        .layer(CompressionLayer::new())
         .layer(cors)
         .with_state(state);
 

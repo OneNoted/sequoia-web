@@ -1,4 +1,5 @@
 use leptos::prelude::*;
+use send_wrapper::SendWrapper;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
@@ -30,14 +31,23 @@ pub fn use_intersection_observer(threshold: f64) -> (NodeRef<leptos::html::Div>,
         let opts = web_sys::IntersectionObserverInit::new();
         opts.set_threshold(&wasm_bindgen::JsValue::from_f64(threshold));
 
-        if let Ok(observer) = web_sys::IntersectionObserver::new_with_options(
+        let observer = web_sys::IntersectionObserver::new_with_options(
             callback.as_ref().unchecked_ref(),
             &opts,
-        ) {
-            observer.observe(&el);
+        )
+        .ok();
+        if let Some(obs) = observer.as_ref() {
+            obs.observe(&el);
         }
+        let observer = SendWrapper::new(observer);
+        let callback = SendWrapper::new(callback);
 
-        callback.forget();
+        on_cleanup(move || {
+            if let Some(obs) = observer.as_ref() {
+                obs.disconnect();
+            }
+            drop(callback);
+        });
     });
 
     (node_ref, visible)

@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use leptos::prelude::*;
+use send_wrapper::SendWrapper;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
@@ -10,72 +11,72 @@ use crate::components::ui::lightbox::{GalleryImage, Lightbox};
 
 pub static GALLERY_IMAGES: &[GalleryImage] = &[
     GalleryImage {
-        src: "/images/fruma_banner.png",
+        src: "/images/fruma_banner.avif",
         title: "Fruma Banner",
         description: "Guild event artwork — the Fruma expedition.",
     },
     GalleryImage {
-        src: "/images/nol_banner.png",
+        src: "/images/nol_banner.avif",
         title: "NoL Banner",
         description: "Nexus of Light guild raid art.",
     },
     GalleryImage {
-        src: "/images/nol_chibi_rush_all.png",
+        src: "/images/nol_chibi_rush_all.avif",
         title: "NoL Rush",
         description: "Nexus of Light chibi raid rush — all hands on deck.",
     },
     GalleryImage {
-        src: "/images/spirits_propaganda_chibis.png",
+        src: "/images/spirits_propaganda_chibis.avif",
         title: "Spirits Propaganda",
         description: "Festival of the Spirits chibi propaganda poster.",
     },
     GalleryImage {
-        src: "/images/cozy_aspec.png",
+        src: "/images/cozy_aspec.avif",
         title: "Cozy Aspec",
         description: "Cozy community art piece.",
     },
     GalleryImage {
-        src: "/images/nolers2.png",
+        src: "/images/nolers2.avif",
         title: "Nolers II",
         description: "Community art — Nolers series.",
     },
     GalleryImage {
-        src: "/images/nolers3.png",
+        src: "/images/nolers3.avif",
         title: "Nolers III",
         description: "Community art — Nolers series continued.",
     },
     GalleryImage {
-        src: "/images/tcc_gloating_rights.png",
+        src: "/images/tcc_gloating_rights.avif",
         title: "TCC Gloating Rights",
         description: "The Canyon Colossus — earned bragging rights.",
     },
     GalleryImage {
-        src: "/images/anni_march_page.png",
+        src: "/images/anni_march_page.avif",
         title: "Anniversary — March",
         description: "Guild anniversary comic page.",
     },
     GalleryImage {
-        src: "/images/anni_april_page.png",
+        src: "/images/anni_april_page.avif",
         title: "Anniversary — April",
         description: "Guild anniversary comic page.",
     },
     GalleryImage {
-        src: "/images/anni_june_page.png",
+        src: "/images/anni_june_page.avif",
         title: "Anniversary — June",
         description: "Guild anniversary comic page.",
     },
     GalleryImage {
-        src: "/images/anni_july_page.png",
+        src: "/images/anni_july_page.avif",
         title: "Anniversary — July",
         description: "Guild anniversary comic page.",
     },
     GalleryImage {
-        src: "/images/anni_oct_1_page.png",
+        src: "/images/anni_oct_1_page.avif",
         title: "Anniversary — October",
         description: "Guild anniversary comic page.",
     },
     GalleryImage {
-        src: "/images/anni_nov_page.png",
+        src: "/images/anni_nov_page.avif",
         title: "Anniversary — November",
         description: "Guild anniversary comic page.",
     },
@@ -107,90 +108,188 @@ struct FrameLayout {
 static LAYOUTS: [FrameLayout; N] = [
     // ── Wave 1: anchor pieces ──
     FrameLayout {
-        x_pct: 2.0, y_pct: 6.0,
-        w: "clamp(300px, 38vw, 560px)", h: "clamp(240px, 34vh, 450px)",
-        appear_at: 0.0, from_x: -140.0, from_y: 20.0,
-        drift_x: 0.6, drift_y: -0.2, z: 3, rot: -1.5,
+        x_pct: 2.0,
+        y_pct: 6.0,
+        w: "clamp(300px, 38vw, 560px)",
+        h: "clamp(240px, 34vh, 450px)",
+        appear_at: 0.0,
+        from_x: -140.0,
+        from_y: 20.0,
+        drift_x: 0.6,
+        drift_y: -0.2,
+        z: 3,
+        rot: -1.5,
     },
     FrameLayout {
-        x_pct: 62.0, y_pct: 3.0,
-        w: "clamp(210px, 28vw, 400px)", h: "clamp(170px, 25vh, 340px)",
-        appear_at: 0.01, from_x: 100.0, from_y: -40.0,
-        drift_x: -0.4, drift_y: 0.3, z: 4, rot: 1.2,
+        x_pct: 62.0,
+        y_pct: 3.0,
+        w: "clamp(210px, 28vw, 400px)",
+        h: "clamp(170px, 25vh, 340px)",
+        appear_at: 0.01,
+        from_x: 100.0,
+        from_y: -40.0,
+        drift_x: -0.4,
+        drift_y: 0.3,
+        z: 4,
+        rot: 1.2,
     },
     FrameLayout {
-        x_pct: 30.0, y_pct: 52.0,
-        w: "clamp(150px, 19vw, 260px)", h: "clamp(120px, 17vh, 220px)",
-        appear_at: 0.02, from_x: -30.0, from_y: 70.0,
-        drift_x: 0.3, drift_y: -0.5, z: 2, rot: 2.0,
+        x_pct: 30.0,
+        y_pct: 52.0,
+        w: "clamp(150px, 19vw, 260px)",
+        h: "clamp(120px, 17vh, 220px)",
+        appear_at: 0.02,
+        from_x: -30.0,
+        from_y: 70.0,
+        drift_x: 0.3,
+        drift_y: -0.5,
+        z: 2,
+        rot: 2.0,
     },
     FrameLayout {
-        x_pct: 66.0, y_pct: 38.0,
-        w: "clamp(200px, 26vw, 380px)", h: "clamp(170px, 25vh, 330px)",
-        appear_at: 0.03, from_x: 80.0, from_y: 15.0,
-        drift_x: -0.5, drift_y: -0.2, z: 5, rot: -0.8,
+        x_pct: 66.0,
+        y_pct: 38.0,
+        w: "clamp(200px, 26vw, 380px)",
+        h: "clamp(170px, 25vh, 330px)",
+        appear_at: 0.03,
+        from_x: 80.0,
+        from_y: 15.0,
+        drift_x: -0.5,
+        drift_y: -0.2,
+        z: 5,
+        rot: -0.8,
     },
     FrameLayout {
-        x_pct: 4.0, y_pct: 58.0,
-        w: "clamp(150px, 18vw, 250px)", h: "clamp(130px, 18vh, 230px)",
-        appear_at: 0.04, from_x: -90.0, from_y: 30.0,
-        drift_x: 0.4, drift_y: -0.3, z: 2, rot: 1.8,
+        x_pct: 4.0,
+        y_pct: 58.0,
+        w: "clamp(150px, 18vw, 250px)",
+        h: "clamp(130px, 18vh, 230px)",
+        appear_at: 0.04,
+        from_x: -90.0,
+        from_y: 30.0,
+        drift_x: 0.4,
+        drift_y: -0.3,
+        z: 2,
+        rot: 1.8,
     },
     // ── Wave 2: depth layer ──
     FrameLayout {
-        x_pct: 28.0, y_pct: 18.0,
-        w: "clamp(280px, 36vw, 540px)", h: "clamp(220px, 32vh, 430px)",
-        appear_at: 0.20, from_x: 0.0, from_y: -110.0,
-        drift_x: -0.2, drift_y: 0.4, z: 6, rot: 0.6,
+        x_pct: 28.0,
+        y_pct: 18.0,
+        w: "clamp(280px, 36vw, 540px)",
+        h: "clamp(220px, 32vh, 430px)",
+        appear_at: 0.20,
+        from_x: 0.0,
+        from_y: -110.0,
+        drift_x: -0.2,
+        drift_y: 0.4,
+        z: 6,
+        rot: 0.6,
     },
     FrameLayout {
-        x_pct: 82.0, y_pct: 16.0,
-        w: "clamp(130px, 16vw, 220px)", h: "clamp(110px, 15vh, 190px)",
-        appear_at: 0.21, from_x: 60.0, from_y: -35.0,
-        drift_x: -0.5, drift_y: 0.2, z: 3, rot: -2.2,
+        x_pct: 82.0,
+        y_pct: 16.0,
+        w: "clamp(130px, 16vw, 220px)",
+        h: "clamp(110px, 15vh, 190px)",
+        appear_at: 0.21,
+        from_x: 60.0,
+        from_y: -35.0,
+        drift_x: -0.5,
+        drift_y: 0.2,
+        z: 3,
+        rot: -2.2,
     },
     FrameLayout {
-        x_pct: 1.0, y_pct: 32.0,
-        w: "clamp(220px, 28vw, 400px)", h: "clamp(180px, 26vh, 350px)",
-        appear_at: 0.22, from_x: -120.0, from_y: 0.0,
-        drift_x: 0.5, drift_y: 0.15, z: 7, rot: -0.5,
+        x_pct: 1.0,
+        y_pct: 32.0,
+        w: "clamp(220px, 28vw, 400px)",
+        h: "clamp(180px, 26vh, 350px)",
+        appear_at: 0.22,
+        from_x: -120.0,
+        from_y: 0.0,
+        drift_x: 0.5,
+        drift_y: 0.15,
+        z: 7,
+        rot: -0.5,
     },
     FrameLayout {
-        x_pct: 50.0, y_pct: 68.0,
-        w: "clamp(140px, 18vw, 240px)", h: "clamp(115px, 16vh, 200px)",
-        appear_at: 0.23, from_x: 10.0, from_y: 80.0,
-        drift_x: 0.15, drift_y: -0.6, z: 4, rot: 1.4,
+        x_pct: 50.0,
+        y_pct: 68.0,
+        w: "clamp(140px, 18vw, 240px)",
+        h: "clamp(115px, 16vh, 200px)",
+        appear_at: 0.23,
+        from_x: 10.0,
+        from_y: 80.0,
+        drift_x: 0.15,
+        drift_y: -0.6,
+        z: 4,
+        rot: 1.4,
     },
     FrameLayout {
-        x_pct: 38.0, y_pct: 1.0,
-        w: "clamp(190px, 24vw, 350px)", h: "clamp(155px, 22vh, 290px)",
-        appear_at: 0.24, from_x: -15.0, from_y: -90.0,
-        drift_x: 0.3, drift_y: 0.5, z: 5, rot: -1.0,
+        x_pct: 38.0,
+        y_pct: 1.0,
+        w: "clamp(190px, 24vw, 350px)",
+        h: "clamp(155px, 22vh, 290px)",
+        appear_at: 0.24,
+        from_x: -15.0,
+        from_y: -90.0,
+        drift_x: 0.3,
+        drift_y: 0.5,
+        z: 5,
+        rot: -1.0,
     },
     // ── Wave 3: final constellation ──
     FrameLayout {
-        x_pct: 80.0, y_pct: 50.0,
-        w: "clamp(135px, 16vw, 230px)", h: "clamp(115px, 15vh, 200px)",
-        appear_at: 0.40, from_x: 55.0, from_y: 25.0,
-        drift_x: -0.4, drift_y: -0.25, z: 3, rot: 2.5,
+        x_pct: 80.0,
+        y_pct: 50.0,
+        w: "clamp(135px, 16vw, 230px)",
+        h: "clamp(115px, 15vh, 200px)",
+        appear_at: 0.40,
+        from_x: 55.0,
+        from_y: 25.0,
+        drift_x: -0.4,
+        drift_y: -0.25,
+        z: 3,
+        rot: 2.5,
     },
     FrameLayout {
-        x_pct: 14.0, y_pct: 68.0,
-        w: "clamp(190px, 23vw, 340px)", h: "clamp(155px, 21vh, 280px)",
-        appear_at: 0.41, from_x: -80.0, from_y: 20.0,
-        drift_x: 0.6, drift_y: -0.3, z: 8, rot: 0.9,
+        x_pct: 14.0,
+        y_pct: 68.0,
+        w: "clamp(190px, 23vw, 340px)",
+        h: "clamp(155px, 21vh, 280px)",
+        appear_at: 0.41,
+        from_x: -80.0,
+        from_y: 20.0,
+        drift_x: 0.6,
+        drift_y: -0.3,
+        z: 8,
+        rot: 0.9,
     },
     FrameLayout {
-        x_pct: 36.0, y_pct: 76.0,
-        w: "clamp(130px, 17vw, 230px)", h: "clamp(105px, 15vh, 190px)",
-        appear_at: 0.42, from_x: 20.0, from_y: 65.0,
-        drift_x: -0.2, drift_y: -0.4, z: 6, rot: -1.8,
+        x_pct: 36.0,
+        y_pct: 76.0,
+        w: "clamp(130px, 17vw, 230px)",
+        h: "clamp(105px, 15vh, 190px)",
+        appear_at: 0.42,
+        from_x: 20.0,
+        from_y: 65.0,
+        drift_x: -0.2,
+        drift_y: -0.4,
+        z: 6,
+        rot: -1.8,
     },
     FrameLayout {
-        x_pct: 60.0, y_pct: 62.0,
-        w: "clamp(180px, 22vw, 320px)", h: "clamp(145px, 20vh, 260px)",
-        appear_at: 0.43, from_x: 40.0, from_y: 50.0,
-        drift_x: -0.3, drift_y: -0.35, z: 9, rot: 0.4,
+        x_pct: 60.0,
+        y_pct: 62.0,
+        w: "clamp(180px, 22vw, 320px)",
+        h: "clamp(145px, 20vh, 260px)",
+        appear_at: 0.43,
+        from_x: 40.0,
+        from_y: 50.0,
+        drift_x: -0.3,
+        drift_y: -0.35,
+        z: 9,
+        rot: 0.4,
     },
 ];
 
@@ -256,13 +355,12 @@ fn clamp_all_to_container(
     drag_offsets: [RwSignal<(f64, f64)>; N],
 ) {
     // Get the container rect from the parent of any frame
-    let container = (0..N)
-        .find_map(|i| {
-            frame_refs[i].get_untracked().and_then(|el| {
-                let el: web_sys::Element = (*el).clone().into();
-                el.parent_element()
-            })
-        });
+    let container = (0..N).find_map(|i| {
+        frame_refs[i].get_untracked().and_then(|el| {
+            let el: web_sys::Element = (*el).clone().into();
+            el.parent_element()
+        })
+    });
     let Some(container) = container else { return };
     let vr = container.get_bounding_client_rect();
 
@@ -307,8 +405,7 @@ pub fn Exhibition() -> impl IntoView {
     let progress = RwSignal::new(0.0_f64);
     let reduced_motion = RwSignal::new(false);
     let section_ref = NodeRef::<leptos::html::Div>::new();
-    let frame_refs: [NodeRef<leptos::html::Div>; N] =
-        std::array::from_fn(|_| NodeRef::new());
+    let frame_refs: [NodeRef<leptos::html::Div>; N] = std::array::from_fn(|_| NodeRef::new());
 
     // Per-frame drag state
     let drag_offsets: [RwSignal<(f64, f64)>; N] =
@@ -333,14 +430,27 @@ pub fn Exhibition() -> impl IntoView {
         };
         let check = move || {
             if let Some(w) = web_sys::window() {
-                let width = w.inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(1200.0);
-                is_mobile.set(width < 640.0);
+                let width = w
+                    .inner_width()
+                    .ok()
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(1200.0);
+                let mobile = width < 640.0;
+                if is_mobile.get_untracked() != mobile {
+                    is_mobile.set(mobile);
+                }
             }
         };
         check();
+        let cleanup_window = window.clone();
         let handler = Closure::<dyn Fn()>::new(move || check());
         let _ = window.add_event_listener_with_callback("resize", handler.as_ref().unchecked_ref());
-        handler.forget();
+        let cleanup_window = SendWrapper::new(cleanup_window);
+        let handler = SendWrapper::new(handler);
+        on_cleanup(move || {
+            let _ = cleanup_window
+                .remove_event_listener_with_callback("resize", handler.as_ref().unchecked_ref());
+        });
     });
 
     Effect::new(move |_| {
@@ -352,6 +462,7 @@ pub fn Exhibition() -> impl IntoView {
         let Some(window) = web_sys::window() else {
             return;
         };
+        let cleanup_window = window.clone();
 
         // Reduced motion check
         let dominated = window
@@ -420,12 +531,13 @@ pub fn Exhibition() -> impl IntoView {
 
         let opts = web_sys::IntersectionObserverInit::new();
         opts.set_threshold(&wasm_bindgen::JsValue::from_f64(0.1));
-        if let Ok(obs) =
+        let observer =
             web_sys::IntersectionObserver::new_with_options(io_cb.as_ref().unchecked_ref(), &opts)
-        {
+                .ok();
+        if let Some(obs) = observer.as_ref() {
             obs.observe(&el);
         }
-        io_cb.forget();
+        let io_cb_cleanup = io_cb;
 
         // ── Pointer handlers for drag ──
         let on_move =
@@ -449,8 +561,10 @@ pub fn Exhibition() -> impl IntoView {
                     if lt > 0.0 {
                         let dt = (now - lt).max(1.0);
                         let (lx, ly) = last_ptr_pos.get_untracked();
-                        let ivx = ((cx - lx) / dt * FLING_VEL_SCALE).clamp(-FLING_VEL_CAP, FLING_VEL_CAP);
-                        let ivy = ((cy - ly) / dt * FLING_VEL_SCALE).clamp(-FLING_VEL_CAP, FLING_VEL_CAP);
+                        let ivx =
+                            ((cx - lx) / dt * FLING_VEL_SCALE).clamp(-FLING_VEL_CAP, FLING_VEL_CAP);
+                        let ivy =
+                            ((cy - ly) / dt * FLING_VEL_SCALE).clamp(-FLING_VEL_CAP, FLING_VEL_CAP);
                         let (pvx, pvy) = fling_vel.get_untracked();
                         fling_vel.set((pvx * 0.4 + ivx * 0.6, pvy * 0.4 + ivy * 0.6));
                     }
@@ -507,9 +621,7 @@ pub fn Exhibition() -> impl IntoView {
                             });
 
                             if let Some(w) = web_sys::window() {
-                                let _ = w.request_animation_frame(
-                                    anim.as_ref().unchecked_ref(),
-                                );
+                                let _ = w.request_animation_frame(anim.as_ref().unchecked_ref());
                             }
                             cb.set(Some(anim));
                         } else {
@@ -528,8 +640,23 @@ pub fn Exhibition() -> impl IntoView {
             .add_event_listener_with_callback("pointermove", on_move.as_ref().unchecked_ref());
         let _ =
             window.add_event_listener_with_callback("pointerup", on_up.as_ref().unchecked_ref());
-        on_move.forget();
-        on_up.forget();
+        let observer = SendWrapper::new(observer);
+        let cleanup_window = SendWrapper::new(cleanup_window);
+        let on_move = SendWrapper::new(on_move);
+        let on_up = SendWrapper::new(on_up);
+        let io_cb_cleanup = SendWrapper::new(io_cb_cleanup);
+        on_cleanup(move || {
+            if let Some(obs) = observer.as_ref() {
+                obs.disconnect();
+            }
+            let _ = cleanup_window.remove_event_listener_with_callback(
+                "pointermove",
+                on_move.as_ref().unchecked_ref(),
+            );
+            let _ = cleanup_window
+                .remove_event_listener_with_callback("pointerup", on_up.as_ref().unchecked_ref());
+            drop(io_cb_cleanup);
+        });
     });
 
     let open = move |idx: usize| move |_| lightbox_idx.set(Some(idx));
@@ -558,7 +685,13 @@ pub fn Exhibition() -> impl IntoView {
                                             .map(|(i, img)| {
                                                 view! {
                                                     <div class="exhibition-frame" on:click=open(i)>
-                                                        <img src=img.src alt=img.title loading="lazy" />
+                                                        <img
+                                                            src=img.src
+                                                            alt=img.title
+                                                            loading="lazy"
+                                                            decoding="async"
+                                                            fetchpriority="low"
+                                                        />
                                                         <div class="exhibition-caption">
                                                             <span class="exhibition-caption-title">{img.title}</span>
                                                             <span class="exhibition-caption-desc">{img.description}</span>
@@ -672,6 +805,8 @@ pub fn Exhibition() -> impl IntoView {
                                                     src=img.src
                                                     alt=img.title
                                                     loading="lazy"
+                                                    decoding="async"
+                                                    fetchpriority="low"
                                                     draggable="false"
                                                 />
                                                 <div class="exhibition-caption">
@@ -704,7 +839,14 @@ pub fn Exhibition() -> impl IntoView {
                             .map(|(i, img)| {
                                 view! {
                                     <div class="exhibition-mobile-card" on:click=open(i)>
-                                        <img src=img.src alt=img.title loading="lazy" draggable="false" />
+                                        <img
+                                            src=img.src
+                                            alt=img.title
+                                            loading="lazy"
+                                            decoding="async"
+                                            fetchpriority="low"
+                                            draggable="false"
+                                        />
                                         <div class="exhibition-caption">
                                             <span class="exhibition-caption-title">{img.title}</span>
                                             <span class="exhibition-caption-desc">{img.description}</span>

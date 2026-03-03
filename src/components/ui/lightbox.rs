@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use leptos::prelude::*;
+use send_wrapper::SendWrapper;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
@@ -45,6 +46,7 @@ pub fn Lightbox(images: &'static [GalleryImage]) -> impl IntoView {
 
         let index_sig = index_signal;
         let img_len = images.len();
+        let cleanup_window = window.clone();
 
         // Keyboard handler
         let handler = Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(
@@ -65,22 +67,20 @@ pub fn Lightbox(images: &'static [GalleryImage]) -> impl IntoView {
         );
         let _ =
             window.add_event_listener_with_callback("keydown", handler.as_ref().unchecked_ref());
-        handler.forget();
 
         // Touch swipe handler
         let touch_start_x: Rc<Cell<f64>> = Rc::new(Cell::new(0.0));
         let touch_start_x2 = touch_start_x.clone();
 
-        let on_touchstart = Closure::<dyn Fn(web_sys::TouchEvent)>::new(
-            move |e: web_sys::TouchEvent| {
+        let on_touchstart =
+            Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |e: web_sys::TouchEvent| {
                 if let Some(touch) = e.touches().get(0) {
                     touch_start_x.set(touch.client_x() as f64);
                 }
-            },
-        );
+            });
 
-        let on_touchend = Closure::<dyn Fn(web_sys::TouchEvent)>::new(
-            move |e: web_sys::TouchEvent| {
+        let on_touchend =
+            Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |e: web_sys::TouchEvent| {
                 if let Some(touch) = e.changed_touches().get(0) {
                     let dx = touch.client_x() as f64 - touch_start_x2.get();
                     if dx.abs() > 50.0 {
@@ -101,19 +101,29 @@ pub fn Lightbox(images: &'static [GalleryImage]) -> impl IntoView {
                         }
                     }
                 }
-            },
-        );
+            });
 
-        let _ = window.add_event_listener_with_callback(
-            "touchstart",
-            on_touchstart.as_ref().unchecked_ref(),
-        );
-        let _ = window.add_event_listener_with_callback(
-            "touchend",
-            on_touchend.as_ref().unchecked_ref(),
-        );
-        on_touchstart.forget();
-        on_touchend.forget();
+        let _ = window
+            .add_event_listener_with_callback("touchstart", on_touchstart.as_ref().unchecked_ref());
+        let _ = window
+            .add_event_listener_with_callback("touchend", on_touchend.as_ref().unchecked_ref());
+        let cleanup_window = SendWrapper::new(cleanup_window);
+        let handler = SendWrapper::new(handler);
+        let on_touchstart = SendWrapper::new(on_touchstart);
+        let on_touchend = SendWrapper::new(on_touchend);
+
+        on_cleanup(move || {
+            let _ = cleanup_window
+                .remove_event_listener_with_callback("keydown", handler.as_ref().unchecked_ref());
+            let _ = cleanup_window.remove_event_listener_with_callback(
+                "touchstart",
+                on_touchstart.as_ref().unchecked_ref(),
+            );
+            let _ = cleanup_window.remove_event_listener_with_callback(
+                "touchend",
+                on_touchend.as_ref().unchecked_ref(),
+            );
+        });
     });
 
     view! {
@@ -138,6 +148,9 @@ pub fn Lightbox(images: &'static [GalleryImage]) -> impl IntoView {
                                     src=img.src
                                     alt=img.title
                                     class="lightbox-image"
+                                    loading="eager"
+                                    decoding="async"
+                                    fetchpriority="high"
                                 />
                                 <div class="mt-4 px-4">
                                     <h3 class="font-display text-gold text-base tracking-wide uppercase">{img.title}</h3>

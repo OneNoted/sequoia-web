@@ -23,7 +23,7 @@
   --color-nether: #e05252;
   --color-xp: #7dde6f;
   --font-display: "Minecraft", monospace;
-  --font-body: "Inter", system-ui, sans-serif;
+  --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", monospace;
 }
 
@@ -36,7 +36,7 @@
     width: 100%;
     background: #0c0e17;
     color: #e2e0d8;
-    font-family: 'Inter', system-ui, sans-serif;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
     font-size: 16px;
     line-height: 1.6;
   }

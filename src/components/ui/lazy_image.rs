@@ -1,4 +1,5 @@
 use leptos::prelude::*;
+use send_wrapper::SendWrapper;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
@@ -45,14 +46,23 @@ pub fn LazyImage(
         opts.set_root_margin("200px");
         opts.set_threshold(&wasm_bindgen::JsValue::from_f64(0.0));
 
-        if let Ok(observer) = web_sys::IntersectionObserver::new_with_options(
+        let observer = web_sys::IntersectionObserver::new_with_options(
             callback.as_ref().unchecked_ref(),
             &opts,
-        ) {
-            observer.observe(&el);
+        )
+        .ok();
+        if let Some(obs) = observer.as_ref() {
+            obs.observe(&el);
         }
+        let observer = SendWrapper::new(observer);
+        let callback = SendWrapper::new(callback);
 
-        callback.forget();
+        on_cleanup(move || {
+            if let Some(obs) = observer.as_ref() {
+                obs.disconnect();
+            }
+            drop(callback);
+        });
     });
 
     let initial = if fallback_initial.is_empty() {
@@ -90,6 +100,8 @@ pub fn LazyImage(
                                     alt=alt_text
                                     class=format!("{size_class} rounded-sm drop-shadow-[0_2px_8px_rgba(0,0,0,0.4)] transition-opacity duration-300 {opacity}")
                                     style="image-rendering: pixelated;"
+                                    loading="lazy"
+                                    decoding="async"
                                     on:load=on_load
                                     on:error=on_error
                                 />

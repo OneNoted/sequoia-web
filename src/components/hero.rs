@@ -1,38 +1,91 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
 use leptos::prelude::*;
+use send_wrapper::SendWrapper;
+use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
 
 use super::ui::particles::ParticleCanvas;
 
 /// Full-viewport hero with parallax background, logo, tagline, and firefly particles.
 #[component]
 pub fn Hero() -> impl IntoView {
-    // Parallax scroll effect
     let scroll_y = RwSignal::new(0.0_f64);
 
     Effect::new(move |_| {
-        use wasm_bindgen::JsCast;
-        use wasm_bindgen::closure::Closure;
-
         let Some(window) = web_sys::window() else {
             return;
         };
 
-        let handler = Closure::<dyn Fn()>::new(move || {
-            if let Some(w) = web_sys::window() {
-                scroll_y.set(w.scroll_y().unwrap_or(0.0));
+        let reduced_motion = window
+            .match_media("(prefers-reduced-motion: reduce)")
+            .ok()
+            .flatten()
+            .is_some_and(|m| m.matches());
+        if reduced_motion {
+            return;
+        }
+
+        let ticking = Rc::new(Cell::new(false));
+        let raf_id = Rc::new(Cell::new(None::<i32>));
+
+        let ticking_raf = ticking.clone();
+        let window_raf = window.clone();
+        let raf_cb: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
+        *raf_cb.borrow_mut() = Some(Closure::<dyn FnMut(f64)>::new(move |_ts: f64| {
+            ticking_raf.set(false);
+            scroll_y.set(window_raf.scroll_y().unwrap_or(0.0));
+        }));
+
+        let ticking_scroll = ticking.clone();
+        let window_scroll = window.clone();
+        let raf_id_scroll = raf_id.clone();
+        let raf_cb_scroll = raf_cb.clone();
+        let on_scroll = Closure::<dyn Fn()>::new(move || {
+            if ticking_scroll.get() {
+                return;
+            }
+            ticking_scroll.set(true);
+            if let Some(cb) = raf_cb_scroll.borrow().as_ref() {
+                if let Ok(id) = window_scroll.request_animation_frame(cb.as_ref().unchecked_ref()) {
+                    raf_id_scroll.set(Some(id));
+                }
             }
         });
-        let _ = window.add_event_listener_with_callback("scroll", handler.as_ref().unchecked_ref());
-        handler.forget();
+
+        let _ =
+            window.add_event_listener_with_callback("scroll", on_scroll.as_ref().unchecked_ref());
+        let cleanup_window = SendWrapper::new(window);
+        let on_scroll = SendWrapper::new(on_scroll);
+        let raf_id = SendWrapper::new(raf_id);
+        let raf_cb = SendWrapper::new(raf_cb);
+
+        on_cleanup(move || {
+            let _ = cleanup_window
+                .remove_event_listener_with_callback("scroll", on_scroll.as_ref().unchecked_ref());
+            if let Some(id) = raf_id.get() {
+                let _ = cleanup_window.cancel_animation_frame(id);
+            }
+            raf_cb.borrow_mut().take();
+        });
     });
 
     view! {
         <section class="relative h-[85vh] sm:h-screen flex items-center justify-center overflow-hidden">
             // Background image with parallax
-            <div
-                class="absolute inset-0 bg-cover bg-center will-change-transform"
-                style="background-image: url('/images/fruma_banner.png');"
-                style:transform=move || format!("translateY({}px) scale(1.1)", scroll_y.get() * -0.3)
-            />
+            <div class="absolute inset-0 overflow-hidden">
+                <img
+                    src="/images/fruma_banner.avif"
+                    alt=""
+                    class="absolute inset-0 h-full w-full object-cover will-change-transform"
+                    style:transform=move || format!("translateY({}px) scale(1.1)", scroll_y.get() * -0.3)
+                    loading="eager"
+                    decoding="async"
+                    fetchpriority="high"
+                    aria-hidden="true"
+                />
+            </div>
 
             // Dark radial vignette overlay
             <div
