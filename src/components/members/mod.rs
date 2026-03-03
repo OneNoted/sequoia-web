@@ -67,7 +67,7 @@ pub fn MembersSection() -> impl IntoView {
                 <div class=move || {
                     if visible.get() { "animate-fade-in-up" } else { "opacity-0" }
                 }>
-                    <h2 class="font-display text-2xl sm:text-3xl text-gold-gradient text-center tracking-wide mb-10">
+                    <h2 class="font-display text-2xl sm:text-3xl text-gold-gradient text-center tracking-wide mb-6 sm:mb-10">
                         "The Branchmasters"
                     </h2>
 

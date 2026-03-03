@@ -47,11 +47,11 @@ pub fn Services() -> impl IntoView {
             <div node_ref=observer_ref class=move || {
                 if visible.get() { "animate-fade-in-up" } else { "opacity-0" }
             }>
-                <h2 class="font-display text-2xl sm:text-3xl text-gold-gradient text-center tracking-wide mb-12">
+                <h2 class="font-display text-2xl sm:text-3xl text-gold-gradient text-center tracking-wide mb-6 sm:mb-12">
                     "Services"
                 </h2>
 
-                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
                     {SERVICES.iter().enumerate().map(|(i, service)| {
                         let delay_class = match i {
                             0 => "delay-100",
@@ -65,11 +65,16 @@ pub fn Services() -> impl IntoView {
                         };
 
                         view! {
-                            <div class=move || format!(
-                                "group relative bg-surface rounded-lg p-6 card-hover {} {}",
-                                card_extra,
-                                if visible.get() { format!("animate-fade-in-up {delay_class}") } else { "opacity-0".to_string() }
-                            )>
+                            <a
+                                href=service.href.unwrap_or("#")
+                                target="_blank"
+                                rel="noopener"
+                                class=move || format!(
+                                    "group relative block bg-surface rounded-lg p-4 sm:p-6 card-hover no-underline cursor-pointer {} {}",
+                                    card_extra,
+                                    if visible.get() { format!("animate-fade-in-up {delay_class}") } else { "opacity-0".to_string() }
+                                )
+                            >
                                 <div class="absolute -top-px -left-px -right-px h-px bg-gradient-to-r from-transparent via-gold/40 to-transparent" />
 
                                 <div class=format!(
@@ -88,30 +93,15 @@ pub fn Services() -> impl IntoView {
                                     {service.description}
                                 </p>
 
-                                {service.href.map(|href| {
-                                    view! {
-                                        <a
-                                            href=href
-                                            target="_blank"
-                                            rel="noopener"
-                                            class="mt-4 inline-flex items-center gap-1.5 text-xs font-display text-gold/80 hover:text-gold transition-colors tracking-wide uppercase"
-                                        >
-                                            {service.cta}
-                                            <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                                                <path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
-                                            </svg>
-                                        </a>
-                                    }.into_any()
-                                }).unwrap_or_else(|| {
-                                    view! {
-                                        <span class="mt-4 inline-flex items-center gap-1.5 text-xs font-display text-text-dim tracking-wide uppercase">
-                                            {service.cta}
-                                        </span>
-                                    }.into_any()
-                                })}
+                                <span class="mt-4 inline-flex items-center gap-1.5 text-xs font-display text-gold/80 group-hover:text-gold transition-colors tracking-wide uppercase">
+                                    {service.cta}
+                                    <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                                        <path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+                                    </svg>
+                                </span>
 
                                 <div class="absolute -bottom-px -left-px -right-px h-px bg-gradient-to-r from-transparent via-gold/20 to-transparent" />
-                            </div>
+                            </a>
                         }
                     }).collect::<Vec<_>>()}
                 </div>

@@ -10,15 +10,15 @@ pub fn ChibiParade() -> impl IntoView {
     let (observer_ref, visible) = use_intersection_observer(0.05);
 
     view! {
-        <section class="relative py-10 sm:py-14 overflow-hidden bg-abyss">
+        <section class="relative py-6 sm:py-10 lg:py-14 overflow-hidden bg-abyss">
             <div node_ref=observer_ref class=move || {
                 if visible.get() { "animate-fade-in" } else { "opacity-0" }
             }>
                 // Top gold divider
-                <div class="divider-gold mb-6 sm:mb-8" />
+                <div class="divider-gold mb-4 sm:mb-6 lg:mb-8" />
 
                 // Section label
-                <p class="text-center font-display text-xs tracking-[0.3em] uppercase text-gold/40 mb-6 sm:mb-8">
+                <p class="text-center font-display text-xs tracking-[0.3em] uppercase text-gold/40 mb-4 sm:mb-6 lg:mb-8">
                     "The Sequoian Tree"
                 </p>
 
@@ -38,7 +38,7 @@ pub fn ChibiParade() -> impl IntoView {
                 </div>
 
                 // Bottom gold divider
-                <div class="divider-gold mt-6 sm:mt-8" />
+                <div class="divider-gold mt-4 sm:mt-6 lg:mt-8" />
             </div>
         </section>
     }

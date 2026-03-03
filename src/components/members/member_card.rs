@@ -115,7 +115,7 @@ pub fn OfficerCard(
 
     view! {
         <div class=format!(
-            "officer-card flex flex-col items-center p-4 rounded-lg bg-surface border border-border-subtle border-l-2 {border_left} w-[200px] flex-shrink-0 {rank_class}"
+            "officer-card flex flex-col items-center p-4 rounded-lg bg-surface border border-border-subtle border-l-2 {border_left} w-[160px] sm:w-[200px] flex-shrink-0 {rank_class}"
         )>
             {online.then(|| view! {
                 <div class="absolute top-2 right-2 w-2.5 h-2.5 rounded-full bg-emerald status-pulse z-20" title="Online" />
@@ -125,11 +125,11 @@ pub fn OfficerCard(
                 <LazyImage
                     src=head_url
                     alt=alt_text
-                    size_class="w-16 h-16"
+                    size_class="w-12 h-12 sm:w-16 sm:h-16"
                     fallback_initial=uname_display.clone()
                     fallback_bg=fallback_bg
                 />
-                <span class="font-display text-sm text-text-primary tracking-wide text-center truncate block w-full mt-2">
+                <span class="font-display text-xs sm:text-sm text-text-primary tracking-wide text-center truncate block w-full mt-2">
                     {uname_display}
                 </span>
                 <span class=format!(

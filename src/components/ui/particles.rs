@@ -47,7 +47,7 @@ pub fn ParticleCanvas() -> impl IntoView {
             return;
         }
 
-        let particle_count = 40usize;
+        let particle_count = if w < 640 { 20usize } else { 40usize };
         let w_f = w as f64;
         let h_f = h as f64;
 

@@ -1,3 +1,6 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
@@ -10,7 +13,7 @@ pub struct GalleryImage {
     pub description: &'static str,
 }
 
-/// Full-screen lightbox overlay.
+/// Full-screen lightbox overlay with keyboard + swipe navigation.
 #[component]
 pub fn Lightbox(images: &'static [GalleryImage]) -> impl IntoView {
     let LightboxIndex(index_signal) = expect_context::<LightboxIndex>();
@@ -33,7 +36,7 @@ pub fn Lightbox(images: &'static [GalleryImage]) -> impl IntoView {
         });
     };
 
-    // Keyboard navigation
+    // Keyboard navigation + touch swipe
     Effect::new(move |_| {
         let Some(_) = index_signal.get() else { return };
         let Some(window) = web_sys::window() else {
@@ -42,6 +45,8 @@ pub fn Lightbox(images: &'static [GalleryImage]) -> impl IntoView {
 
         let index_sig = index_signal;
         let img_len = images.len();
+
+        // Keyboard handler
         let handler = Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(
             move |e: web_sys::KeyboardEvent| match e.key().as_str() {
                 "Escape" => index_sig.set(None),
@@ -58,17 +63,64 @@ pub fn Lightbox(images: &'static [GalleryImage]) -> impl IntoView {
                 _ => {}
             },
         );
-
         let _ =
             window.add_event_listener_with_callback("keydown", handler.as_ref().unchecked_ref());
         handler.forget();
+
+        // Touch swipe handler
+        let touch_start_x: Rc<Cell<f64>> = Rc::new(Cell::new(0.0));
+        let touch_start_x2 = touch_start_x.clone();
+
+        let on_touchstart = Closure::<dyn Fn(web_sys::TouchEvent)>::new(
+            move |e: web_sys::TouchEvent| {
+                if let Some(touch) = e.touches().get(0) {
+                    touch_start_x.set(touch.client_x() as f64);
+                }
+            },
+        );
+
+        let on_touchend = Closure::<dyn Fn(web_sys::TouchEvent)>::new(
+            move |e: web_sys::TouchEvent| {
+                if let Some(touch) = e.changed_touches().get(0) {
+                    let dx = touch.client_x() as f64 - touch_start_x2.get();
+                    if dx.abs() > 50.0 {
+                        if dx > 0.0 {
+                            // Swipe right → previous
+                            index_sig.update(|idx| {
+                                if let Some(i) = idx {
+                                    *i = if *i == 0 { img_len - 1 } else { *i - 1 };
+                                }
+                            });
+                        } else {
+                            // Swipe left → next
+                            index_sig.update(|idx| {
+                                if let Some(i) = idx {
+                                    *i = (*i + 1) % img_len;
+                                }
+                            });
+                        }
+                    }
+                }
+            },
+        );
+
+        let _ = window.add_event_listener_with_callback(
+            "touchstart",
+            on_touchstart.as_ref().unchecked_ref(),
+        );
+        let _ = window.add_event_listener_with_callback(
+            "touchend",
+            on_touchend.as_ref().unchecked_ref(),
+        );
+        on_touchstart.forget();
+        on_touchend.forget();
     });
 
     view! {
         <Show when=move || index_signal.get().is_some()>
             <div class="lightbox-overlay" on:click=close>
                 <button
-                    class="lightbox-nav left-4"
+                    class="lightbox-nav left-2 sm:left-4"
                     on:click=move |e| { e.stop_propagation(); prev(e); }
                     aria-label="Previous image"
                 >
@@ -97,7 +149,7 @@ pub fn Lightbox(images: &'static [GalleryImage]) -> impl IntoView {
                 </div>
 
                 <button
-                    class="lightbox-nav right-4"
+                    class="lightbox-nav right-2 sm:right-4"
                     on:click=move |e| { e.stop_propagation(); next(e); }
                     aria-label="Next image"
                 >

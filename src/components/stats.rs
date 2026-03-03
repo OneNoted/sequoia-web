@@ -45,7 +45,7 @@ pub fn Stats() -> impl IntoView {
     view! {
         <section class="section-padding bg-deep">
             <div node_ref=observer_ref class="max-w-6xl mx-auto">
-                <div class="divider-gold mb-12" />
+                <div class="divider-gold mb-6 sm:mb-12" />
 
                 <Suspense fallback=move || view! {
                     <div class="flex justify-center">
@@ -69,9 +69,9 @@ pub fn Stats() -> impl IntoView {
                                 view! {
                                     <div class=move || {
                                         if visible.get() {
-                                            "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-6 sm:gap-8 animate-fade-in-up"
+                                            "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 sm:gap-6 lg:gap-8 animate-fade-in-up"
                                         } else {
-                                            "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-6 sm:gap-8 opacity-0"
+                                            "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 sm:gap-6 lg:gap-8 opacity-0"
                                         }
                                     }>
                                         {STAT_DEFS.iter().zip(values.iter()).enumerate().map(|(i, (stat, &val))| {
@@ -81,12 +81,12 @@ pub fn Stats() -> impl IntoView {
                                                     class="text-center"
                                                     style=delay
                                                 >
-                                                    <div class="w-10 h-10 mx-auto mb-3 rounded-lg bg-surface flex items-center justify-center text-gold/70">
+                                                    <div class="w-8 h-8 sm:w-10 sm:h-10 mx-auto mb-2 sm:mb-3 rounded-lg bg-surface flex items-center justify-center text-gold/70">
                                                         <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
                                                             <path stroke-linecap="round" stroke-linejoin="round" d=stat.icon />
                                                         </svg>
                                                     </div>
-                                                    <div class="font-display text-2xl sm:text-3xl text-text-primary mb-1">
+                                                    <div class="font-display text-xl sm:text-2xl lg:text-3xl text-text-primary mb-1">
                                                         <AnimatedCounter target=val />
                                                     </div>
                                                     <div class="text-xs text-text-secondary font-display tracking-widest uppercase">
@@ -105,7 +105,7 @@ pub fn Stats() -> impl IntoView {
                     }}
                 </Suspense>
 
-                <div class="divider-gold mt-12" />
+                <div class="divider-gold mt-6 sm:mt-12" />
             </div>
         </section>
     }

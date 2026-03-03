@@ -4,8 +4,8 @@ use leptos::prelude::*;
 pub fn Footer() -> impl IntoView {
     view! {
         <footer class="bg-deep">
-            <div class="max-w-6xl mx-auto px-6 py-12">
-                <div class="grid grid-cols-1 md:grid-cols-[1.2fr_1fr_1fr] gap-8">
+            <div class="max-w-6xl mx-auto px-6 py-8 sm:py-12">
+                <div class="grid grid-cols-1 md:grid-cols-[1.2fr_1fr_1fr] gap-6 sm:gap-8">
                     <div class="space-y-3">
                         <div class="flex items-center gap-3">
                             <img

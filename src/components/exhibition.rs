@@ -86,6 +86,9 @@ const DURATION: f64 = 2.5;
 const FADE_RANGE: f64 = 0.15;
 const DRAG_THRESHOLD: f64 = 5.0;
 const COLLISION_PAD: f64 = 16.0;
+const FLING_VEL_SCALE: f64 = 5.0;
+const FLING_VEL_CAP: f64 = 15.0;
+const FLING_FRICTION: f64 = 0.88;
 
 struct FrameLayout {
     x_pct: f64,
@@ -191,7 +194,8 @@ static LAYOUTS: [FrameLayout; N] = [
     },
 ];
 
-/// After a frame is dropped, push any overlapping frames apart.
+/// After a frame is moved, push any overlapping frames apart,
+/// then clamp every frame so it stays fully inside the viewport.
 fn resolve_collisions(
     dropped_idx: usize,
     frame_refs: [NodeRef<leptos::html::Div>; N],
@@ -240,12 +244,66 @@ fn resolve_collisions(
             *y += py;
         });
     }
+
+    // Clamp ALL frames (except the actively dragged one) inside the container
+    clamp_all_to_container(dropped_idx, frame_refs, drag_offsets);
+}
+
+/// Keep every non-active frame fully inside its parent container.
+fn clamp_all_to_container(
+    skip_idx: usize,
+    frame_refs: [NodeRef<leptos::html::Div>; N],
+    drag_offsets: [RwSignal<(f64, f64)>; N],
+) {
+    // Get the container rect from the parent of any frame
+    let container = (0..N)
+        .find_map(|i| {
+            frame_refs[i].get_untracked().and_then(|el| {
+                let el: web_sys::Element = (*el).clone().into();
+                el.parent_element()
+            })
+        });
+    let Some(container) = container else { return };
+    let vr = container.get_bounding_client_rect();
+
+    for i in 0..N {
+        if i == skip_idx {
+            continue;
+        }
+        let Some(el) = frame_refs[i].get_untracked() else {
+            continue;
+        };
+        let el: web_sys::Element = (*el).clone().into();
+        let r = el.get_bounding_client_rect();
+
+        let mut dx = 0.0;
+        let mut dy = 0.0;
+
+        if r.left() < vr.left() {
+            dx = vr.left() - r.left();
+        } else if r.right() > vr.right() {
+            dx = vr.right() - r.right();
+        }
+        if r.top() < vr.top() {
+            dy = vr.top() - r.top();
+        } else if r.bottom() > vr.bottom() {
+            dy = vr.bottom() - r.bottom();
+        }
+
+        if dx != 0.0 || dy != 0.0 {
+            drag_offsets[i].update(|(x, y)| {
+                *x += dx;
+                *y += dy;
+            });
+        }
+    }
 }
 
 #[component]
 pub fn Exhibition() -> impl IntoView {
     let LightboxIndex(lightbox_idx) = expect_context::<LightboxIndex>();
 
+    let is_mobile = RwSignal::new(false);
     let progress = RwSignal::new(0.0_f64);
     let reduced_motion = RwSignal::new(false);
     let section_ref = NodeRef::<leptos::html::Div>::new();
@@ -268,7 +326,29 @@ pub fn Exhibition() -> impl IntoView {
     let fling_vel = RwSignal::new((0.0_f64, 0.0_f64));
     let inertia_idx = RwSignal::new(None::<usize>);
 
+    // Detect mobile on mount + resize
     Effect::new(move |_| {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let check = move || {
+            if let Some(w) = web_sys::window() {
+                let width = w.inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(1200.0);
+                is_mobile.set(width < 640.0);
+            }
+        };
+        check();
+        let handler = Closure::<dyn Fn()>::new(move || check());
+        let _ = window.add_event_listener_with_callback("resize", handler.as_ref().unchecked_ref());
+        handler.forget();
+    });
+
+    Effect::new(move |_| {
+        // Skip desktop setup when on mobile
+        if is_mobile.get() {
+            return;
+        }
+
         let Some(window) = web_sys::window() else {
             return;
         };
@@ -359,6 +439,7 @@ pub fn Exhibition() -> impl IntoView {
                         did_move.set(true);
                     }
                     drag_offsets[idx].set((ox + dx, oy + dy));
+                    resolve_collisions(idx, frame_refs, drag_offsets);
 
                     // Track velocity for momentum fling
                     let now = js_sys::Date::now();
@@ -368,8 +449,8 @@ pub fn Exhibition() -> impl IntoView {
                     if lt > 0.0 {
                         let dt = (now - lt).max(1.0);
                         let (lx, ly) = last_ptr_pos.get_untracked();
-                        let ivx = (cx - lx) / dt * 16.0;
-                        let ivy = (cy - ly) / dt * 16.0;
+                        let ivx = ((cx - lx) / dt * FLING_VEL_SCALE).clamp(-FLING_VEL_CAP, FLING_VEL_CAP);
+                        let ivy = ((cy - ly) / dt * FLING_VEL_SCALE).clamp(-FLING_VEL_CAP, FLING_VEL_CAP);
                         let (pvx, pvy) = fling_vel.get_untracked();
                         fling_vel.set((pvx * 0.4 + ivx * 0.6, pvy * 0.4 + ivy * 0.6));
                     }
@@ -403,8 +484,9 @@ pub fn Exhibition() -> impl IntoView {
                                     *x += vx;
                                     *y += vy;
                                 });
-                                vx *= 0.94;
-                                vy *= 0.94;
+                                resolve_collisions(idx, frame_refs, drag_offsets);
+                                vx *= FLING_FRICTION;
+                                vy *= FLING_FRICTION;
                                 vel2.set((vx, vy));
 
                                 if vx.abs() > 0.1 || vy.abs() > 0.1 {
@@ -461,143 +543,177 @@ pub fn Exhibition() -> impl IntoView {
     view! {
         <section class="exhibition-section">
             <Show
-                when=move || !reduced_motion.get()
+                when=move || is_mobile.get()
                 fallback=move || {
+                    // Desktop: draggable viewport or reduced-motion grid
                     view! {
-                        <div class="exhibition-static-grid">
-                            {GALLERY_IMAGES
-                                .iter()
-                                .enumerate()
-                                .map(|(i, img)| {
-                                    view! {
-                                        <div class="exhibition-frame" on:click=open(i)>
-                                            <img src=img.src alt=img.title loading="lazy" />
-                                            <div class="exhibition-caption">
-                                                <span class="exhibition-caption-title">{img.title}</span>
-                                                <span class="exhibition-caption-desc">{img.description}</span>
+                        <Show
+                            when=move || !reduced_motion.get()
+                            fallback=move || {
+                                view! {
+                                    <div class="exhibition-static-grid">
+                                        {GALLERY_IMAGES
+                                            .iter()
+                                            .enumerate()
+                                            .map(|(i, img)| {
+                                                view! {
+                                                    <div class="exhibition-frame" on:click=open(i)>
+                                                        <img src=img.src alt=img.title loading="lazy" />
+                                                        <div class="exhibition-caption">
+                                                            <span class="exhibition-caption-title">{img.title}</span>
+                                                            <span class="exhibition-caption-desc">{img.description}</span>
+                                                        </div>
+                                                    </div>
+                                                }
+                                            })
+                                            .collect::<Vec<_>>()}
+                                    </div>
+                                }
+                            }
+                        >
+                            <div node_ref=section_ref class="exhibition-viewport">
+                                <div class="exhibition-atmosphere" />
+                                <div class="exhibition-vignette" />
+
+                                <div class="exhibition-heading" style=heading_style>
+                                    <div class="exhibition-heading-line" />
+                                    <h2 class="font-display text-2xl sm:text-3xl text-gold-gradient tracking-[0.15em] uppercase">
+                                        "Gallery"
+                                    </h2>
+                                    <div class="exhibition-heading-line" />
+                                </div>
+
+                                {LAYOUTS
+                                    .iter()
+                                    .zip(GALLERY_IMAGES.iter())
+                                    .enumerate()
+                                    .map(|(i, (layout, img))| {
+                                        let offset = drag_offsets[i];
+                                        let z_over = drag_z[i];
+                                        let fref = frame_refs[i];
+
+                                        let frame_style = move || {
+                                            let p = progress.get();
+                                            let (user_dx, user_dy) = offset.get();
+                                            let z_override = z_over.get();
+
+                                            let local =
+                                                ((p - layout.appear_at) / FADE_RANGE).clamp(0.0, 1.0);
+                                            let eased = 1.0 - (1.0 - local).powi(3);
+
+                                            let opacity = eased;
+                                            let mut dx = layout.from_x * (1.0 - eased) + user_dx;
+                                            let mut dy = layout.from_y * (1.0 - eased) + user_dy;
+                                            let scale = 0.8 + 0.2 * eased;
+                                            let rot = layout.rot * eased;
+
+                                            if local >= 1.0 {
+                                                let extra = p - layout.appear_at - FADE_RANGE;
+                                                dx += layout.drift_x * extra * 8.0;
+                                                dy += layout.drift_y * extra * 8.0;
+                                            }
+
+                                            let final_z = z_override.unwrap_or(layout.z);
+
+                                            let is_active = active_idx.get() == Some(i);
+                                            let is_inertia = inertia_idx.get() == Some(i);
+                                            let entrance_done = p >= 1.0;
+                                            let transition = if !is_active && !is_inertia && entrance_done {
+                                                "transition:transform 0.35s cubic-bezier(0.22,1,0.36,1),\
+                                                 box-shadow 0.45s ease,border-color 0.45s ease;"
+                                            } else if !is_active && !is_inertia {
+                                                "transition:box-shadow 0.45s ease,border-color 0.45s ease;"
+                                            } else {
+                                                ""
+                                            };
+
+                                            format!(
+                                                "left:{x}%;top:{y}%;width:{w};height:{h};\
+                                                 opacity:{op:.3};\
+                                                 transform:translate({dx:.1}px,{dy:.1}px) \
+                                                 rotate({rot:.2}deg) scale({s:.3});\
+                                                 z-index:{z};{transition}",
+                                                x = layout.x_pct,
+                                                y = layout.y_pct,
+                                                w = layout.w,
+                                                h = layout.h,
+                                                op = opacity,
+                                                dx = dx,
+                                                dy = dy,
+                                                rot = rot,
+                                                s = scale,
+                                                z = final_z,
+                                            )
+                                        };
+
+                                        let on_down = move |e: web_sys::PointerEvent| {
+                                            e.prevent_default();
+                                            inertia_idx.set(None);
+                                            active_idx.set(Some(i));
+                                            ptr_origin
+                                                .set((e.client_x() as f64, e.client_y() as f64));
+                                            off_origin.set(offset.get_untracked());
+                                            did_move.set(false);
+                                            last_ptr_time.set(0.0);
+                                            fling_vel.set((0.0, 0.0));
+                                            let z = top_z.get_untracked() + 1;
+                                            top_z.set(z);
+                                            z_over.set(Some(z));
+                                        };
+
+                                        view! {
+                                            <div
+                                                node_ref=fref
+                                                class="exhibition-frame"
+                                                style=frame_style
+                                                on:pointerdown=on_down
+                                            >
+                                                <img
+                                                    src=img.src
+                                                    alt=img.title
+                                                    loading="lazy"
+                                                    draggable="false"
+                                                />
+                                                <div class="exhibition-caption">
+                                                    <span class="exhibition-caption-title">{img.title}</span>
+                                                    <span class="exhibition-caption-desc">{img.description}</span>
+                                                </div>
                                             </div>
-                                        </div>
-                                    }
-                                })
-                                .collect::<Vec<_>>()}
-                        </div>
+                                        }
+                                    })
+                                    .collect::<Vec<_>>()}
+                            </div>
+                        </Show>
                     }
                 }
             >
-                <div node_ref=section_ref class="exhibition-viewport">
-                    <div class="exhibition-atmosphere" />
-                    <div class="exhibition-vignette" />
-
-                    <div class="exhibition-heading" style=heading_style>
+                // Mobile: horizontal snap-scroll filmstrip
+                <div class="py-8 bg-deep">
+                    <div class="flex items-center justify-center gap-4 mb-6 px-4">
                         <div class="exhibition-heading-line" />
-                        <h2 class="font-display text-2xl sm:text-3xl text-gold-gradient tracking-[0.15em] uppercase">
+                        <h2 class="font-display text-xl text-gold-gradient tracking-[0.15em] uppercase">
                             "Gallery"
                         </h2>
                         <div class="exhibition-heading-line" />
                     </div>
 
-                    {LAYOUTS
-                        .iter()
-                        .zip(GALLERY_IMAGES.iter())
-                        .enumerate()
-                        .map(|(i, (layout, img))| {
-                            let offset = drag_offsets[i];
-                            let z_over = drag_z[i];
-                            let fref = frame_refs[i];
-
-                            let frame_style = move || {
-                                let p = progress.get();
-                                let (user_dx, user_dy) = offset.get();
-                                let z_override = z_over.get();
-
-                                let local =
-                                    ((p - layout.appear_at) / FADE_RANGE).clamp(0.0, 1.0);
-                                let eased = 1.0 - (1.0 - local).powi(3);
-
-                                let opacity = eased;
-                                let mut dx = layout.from_x * (1.0 - eased) + user_dx;
-                                let mut dy = layout.from_y * (1.0 - eased) + user_dy;
-                                let scale = 0.8 + 0.2 * eased;
-                                let rot = layout.rot * eased;
-
-                                if local >= 1.0 {
-                                    let extra = p - layout.appear_at - FADE_RANGE;
-                                    dx += layout.drift_x * extra * 8.0;
-                                    dy += layout.drift_y * extra * 8.0;
-                                }
-
-                                let final_z = z_override.unwrap_or(layout.z);
-
-                                // Only enable transform transition after entrance is
-                                // complete and frame is not being actively dragged —
-                                // this makes collision pushes animate smoothly.
-                                let is_active = active_idx.get() == Some(i);
-                                let is_inertia = inertia_idx.get() == Some(i);
-                                let entrance_done = p >= 1.0;
-                                let transition = if !is_active && !is_inertia && entrance_done {
-                                    "transition:transform 0.35s cubic-bezier(0.22,1,0.36,1),\
-                                     box-shadow 0.45s ease,border-color 0.45s ease;"
-                                } else if !is_active && !is_inertia {
-                                    "transition:box-shadow 0.45s ease,border-color 0.45s ease;"
-                                } else {
-                                    ""
-                                };
-
-                                format!(
-                                    "left:{x}%;top:{y}%;width:{w};height:{h};\
-                                     opacity:{op:.3};\
-                                     transform:translate({dx:.1}px,{dy:.1}px) \
-                                     rotate({rot:.2}deg) scale({s:.3});\
-                                     z-index:{z};{transition}",
-                                    x = layout.x_pct,
-                                    y = layout.y_pct,
-                                    w = layout.w,
-                                    h = layout.h,
-                                    op = opacity,
-                                    dx = dx,
-                                    dy = dy,
-                                    rot = rot,
-                                    s = scale,
-                                    z = final_z,
-                                )
-                            };
-
-                            let on_down = move |e: web_sys::PointerEvent| {
-                                e.prevent_default();
-                                inertia_idx.set(None);
-                                active_idx.set(Some(i));
-                                ptr_origin
-                                    .set((e.client_x() as f64, e.client_y() as f64));
-                                off_origin.set(offset.get_untracked());
-                                did_move.set(false);
-                                last_ptr_time.set(0.0);
-                                fling_vel.set((0.0, 0.0));
-                                let z = top_z.get_untracked() + 1;
-                                top_z.set(z);
-                                z_over.set(Some(z));
-                            };
-
-                            view! {
-                                <div
-                                    node_ref=fref
-                                    class="exhibition-frame"
-                                    style=frame_style
-                                    on:pointerdown=on_down
-                                >
-                                    <img
-                                        src=img.src
-                                        alt=img.title
-                                        loading="lazy"
-                                        draggable="false"
-                                    />
-                                    <div class="exhibition-caption">
-                                        <span class="exhibition-caption-title">{img.title}</span>
-                                        <span class="exhibition-caption-desc">{img.description}</span>
+                    <div class="exhibition-mobile-scroll">
+                        {GALLERY_IMAGES
+                            .iter()
+                            .enumerate()
+                            .map(|(i, img)| {
+                                view! {
+                                    <div class="exhibition-mobile-card" on:click=open(i)>
+                                        <img src=img.src alt=img.title loading="lazy" draggable="false" />
+                                        <div class="exhibition-caption">
+                                            <span class="exhibition-caption-title">{img.title}</span>
+                                            <span class="exhibition-caption-desc">{img.description}</span>
+                                        </div>
                                     </div>
-                                </div>
-                            }
-                        })
-                        .collect::<Vec<_>>()}
+                                }
+                            })
+                            .collect::<Vec<_>>()}
+                    </div>
                 </div>
             </Show>
 
