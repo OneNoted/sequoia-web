@@ -962,13 +962,20 @@ async fn maybe_send_threshold_alert(
         .or(discord_display_name)
         .map(|name| name.replace('@', "(at)"))
         .unwrap_or_else(|| format!("discord-user-{discord_user_id}"));
-    let mut content = format!(
-        "[{label}] {plain_name} is still recruit. recruit_since={} elapsed_days={elapsed_days}",
-        cycle_started_at.to_rfc3339()
+    let joined_utc = cycle_started_at.format("%Y-%m-%d %H:%M:%S UTC");
+    let header = if label.eq_ignore_ascii_case("ESCALATION") {
+        "Recruit Promotion Escalation"
+    } else {
+        "Recruit Promotion Reminder"
+    };
+    let content = format!(
+        "**{header} (Day {threshold_days})**\n\
+Name: `{plain_name}`\n\
+Days as Recruit: `{elapsed_days}`\n\
+Joined Guild (Wynncraft): `{joined_utc}`\n\
+Discord User ID: `{discord_user_id}`\n\
+Action: Review promotion status and update roles if needed."
     );
-    if let Some(username) = wynn_username {
-        content.push_str(&format!(" wynn_username={username}"));
-    }
 
     let message = channel_id
         .send_message(http, CreateMessage::new().content(content))
