@@ -17,6 +17,7 @@ Standalone Sequoia homepage repo with a Rust frontend, API server, and Discord r
 - Discord bot recruit monitor:
   - 4-day warning alerts (based on Wynncraft guild join time)
   - 7-day escalation alerts (based on Wynncraft guild join time)
+  - alert embeds include both current total raids and player raids completed since guild join
   - promoted roles and non-recruit in-game ranks both take precedence over recruit role
 
 ## Data model
@@ -134,6 +135,9 @@ Notes:
 - Compose defaults are tuned for faster startup catch-up (`DATABASE_MAX_CONNECTIONS=20`, `PLAYER_MAX_CONCURRENCY=20`, `PLAYER_SUCCESSES_PER_MINUTE=90`).
 - Docker images use `cargo-chef` planner/cook layers to cache Rust dependencies between redeploys.
 - Recruit monitor time thresholds use Wynncraft guild join timestamps matched against Discord names (nickname/global name/username token matching).
+- Recruit alert raid metrics:
+  - `Guild Raids` shows the recruit's current total raids from latest `player_data`.
+  - `Raids Since Guild Join` uses a persisted baseline (taken near Wynncraft join time from `player_data_history`) and shows `unknown` when a baseline cannot be determined.
 - Alert routing:
   - `DISCORD_VOTE_ROUTE_MODE=mirror` posts to vote channel and day channel when both are configured.
   - `vote_only` posts only to `DISCORD_VOTE_CHANNEL_ID`.

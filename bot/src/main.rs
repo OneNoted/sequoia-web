@@ -386,6 +386,9 @@ async fn main() -> Result<()> {
         .await
         .context("Failed to connect to monitor database")?;
     ensure_monitor_schema(&db).await?;
+    if let Err(e) = hydrate_missing_raid_baselines(&db, cfg.source_guild_id.get() as i64).await {
+        tracing::warn!("Initial raid baseline hydration failed: {e}");
+    }
 
     let state = Arc::new(MonitorState {
         cfg: cfg.clone(),
@@ -815,6 +818,7 @@ async fn handle_slash_preview_reminder(
         preview_kind.threshold_days(),
         preview_kind.elapsed_days(),
         None,
+        None,
         preview_user_id,
         preview_kind.label(),
     );
@@ -1132,6 +1136,8 @@ async fn ensure_monitor_schema(db: &PgPool) -> Result<()> {
             wynn_username TEXT,
             wynn_rank TEXT,
             discord_display_name TEXT,
+            raid_baseline_total BIGINT,
+            raid_baseline_scraped_at TIMESTAMPTZ,
             promoted_at TIMESTAMPTZ,
             promoted_role_id BIGINT,
             last_synced_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -1151,6 +1157,16 @@ async fn ensure_monitor_schema(db: &PgPool) -> Result<()> {
         .await?;
     sqlx::query(
         "ALTER TABLE recruit_tracking_state ADD COLUMN IF NOT EXISTS discord_display_name TEXT",
+    )
+    .execute(db)
+    .await?;
+    sqlx::query(
+        "ALTER TABLE recruit_tracking_state ADD COLUMN IF NOT EXISTS raid_baseline_total BIGINT",
+    )
+    .execute(db)
+    .await?;
+    sqlx::query(
+        "ALTER TABLE recruit_tracking_state ADD COLUMN IF NOT EXISTS raid_baseline_scraped_at TIMESTAMPTZ",
     )
     .execute(db)
     .await?;
@@ -1538,12 +1554,35 @@ fn match_wynn_member(
     None
 }
 
+fn resolve_recruit_since(
+    existing_recruit_since: Option<chrono::DateTime<chrono::Utc>>,
+    recruit_since_hint: Option<chrono::DateTime<chrono::Utc>>,
+) -> (Option<chrono::DateTime<chrono::Utc>>, bool) {
+    match (existing_recruit_since, recruit_since_hint) {
+        (Some(existing), Some(hint)) if hint > existing => (Some(hint), true),
+        (Some(existing), _) => (Some(existing), false),
+        (None, Some(hint)) => (Some(hint), false),
+        (None, None) => (None, false),
+    }
+}
+
+fn compute_raids_since_join(
+    current_total_raids: Option<i64>,
+    baseline_total_raids: Option<i64>,
+) -> Option<i64> {
+    current_total_raids
+        .zip(baseline_total_raids)
+        .map(|(current, baseline)| current.saturating_sub(baseline).max(0))
+}
+
 #[derive(sqlx::FromRow)]
 struct TrackingRow {
     recruit_since: Option<chrono::DateTime<chrono::Utc>>,
     wynn_username: Option<String>,
     wynn_rank: Option<String>,
     discord_display_name: Option<String>,
+    raid_baseline_total: Option<i64>,
+    raid_baseline_scraped_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 async fn upsert_member_state(
@@ -1561,7 +1600,7 @@ async fn upsert_member_state(
     let discord_user_id = user_id.get() as i64;
 
     let existing: Option<TrackingRow> = sqlx::query_as(
-        "SELECT recruit_since, wynn_username, wynn_rank, discord_display_name FROM recruit_tracking_state WHERE source_guild_id = $1 AND discord_user_id = $2",
+        "SELECT recruit_since, wynn_username, wynn_rank, discord_display_name, raid_baseline_total, raid_baseline_scraped_at FROM recruit_tracking_state WHERE source_guild_id = $1 AND discord_user_id = $2",
     )
     .bind(source_guild_id)
     .bind(discord_user_id)
@@ -1586,6 +1625,30 @@ async fn upsert_member_state(
         .as_ref()
         .and_then(|r| r.discord_display_name.clone()));
 
+    let existing_recruit_since = existing.as_ref().and_then(|r| r.recruit_since);
+    let (resolved_recruit_since, is_new_guild_join_cycle) =
+        resolve_recruit_since(existing_recruit_since, recruit_since_hint);
+    if is_new_guild_join_cycle {
+        if let (Some(previous_join), Some(next_join)) = (existing_recruit_since, recruit_since_hint)
+        {
+            tracing::info!(
+                "Detected newer Wynncraft guild join; resetting raid baseline (guild={}, user={}, old_join={}, new_join={})",
+                source_guild_id,
+                discord_user_id,
+                previous_join,
+                next_join
+            );
+        }
+    }
+    let (raid_baseline_total, raid_baseline_scraped_at) = if is_new_guild_join_cycle {
+        (None, None)
+    } else {
+        (
+            existing.as_ref().and_then(|r| r.raid_baseline_total),
+            existing.as_ref().and_then(|r| r.raid_baseline_scraped_at),
+        )
+    };
+
     let (
         new_state,
         recruit_since,
@@ -1596,10 +1659,7 @@ async fn upsert_member_state(
     ) = if let Some(role_id) = promoted_role {
         (
             "promoted".to_string(),
-            existing
-                .as_ref()
-                .and_then(|r| r.recruit_since)
-                .or(recruit_since_hint),
+            resolved_recruit_since,
             existing.as_ref().and_then(|r| r.wynn_username.clone()),
             display_name,
             Some(now),
@@ -1608,10 +1668,7 @@ async fn upsert_member_state(
     } else if ingame_promoted {
         (
             "promoted".to_string(),
-            existing
-                .as_ref()
-                .and_then(|r| r.recruit_since)
-                .or(recruit_since_hint),
+            resolved_recruit_since,
             wynn_username_hint
                 .map(ToOwned::to_owned)
                 .or(existing.as_ref().and_then(|r| r.wynn_username.clone())),
@@ -1620,7 +1677,7 @@ async fn upsert_member_state(
             None::<i64>,
         )
     } else if has_recruit {
-        let recruit_since = recruit_since_hint.or(existing.as_ref().and_then(|r| r.recruit_since));
+        let recruit_since = resolved_recruit_since;
         let wynn_username = wynn_username_hint
             .map(ToOwned::to_owned)
             .or(existing.as_ref().and_then(|r| r.wynn_username.clone()));
@@ -1653,18 +1710,22 @@ async fn upsert_member_state(
             wynn_username,
             wynn_rank,
             discord_display_name,
+            raid_baseline_total,
+            raid_baseline_scraped_at,
             promoted_at,
             promoted_role_id,
             last_synced_at,
             updated_at
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)
         ON CONFLICT (source_guild_id, discord_user_id) DO UPDATE SET
             state = EXCLUDED.state,
             recruit_since = EXCLUDED.recruit_since,
             wynn_username = EXCLUDED.wynn_username,
             wynn_rank = EXCLUDED.wynn_rank,
             discord_display_name = EXCLUDED.discord_display_name,
+            raid_baseline_total = EXCLUDED.raid_baseline_total,
+            raid_baseline_scraped_at = EXCLUDED.raid_baseline_scraped_at,
             promoted_at = EXCLUDED.promoted_at,
             promoted_role_id = EXCLUDED.promoted_role_id,
             last_synced_at = EXCLUDED.last_synced_at,
@@ -1678,6 +1739,8 @@ async fn upsert_member_state(
     .bind(wynn_username)
     .bind(wynn_rank)
     .bind(discord_display_name)
+    .bind(raid_baseline_total)
+    .bind(raid_baseline_scraped_at)
     .bind(promoted_at)
     .bind(promoted_role_id)
     .bind(now)
@@ -1844,6 +1907,92 @@ async fn full_sync_members(http: &serenity::http::Http, state: &MonitorState) ->
     Ok(())
 }
 
+async fn hydrate_missing_raid_baselines(db: &PgPool, source_guild_id: i64) -> Result<()> {
+    let history_available: bool = sqlx::query_scalar(
+        "SELECT COALESCE(to_regclass('public.player_data_history') IS NOT NULL, false)",
+    )
+    .fetch_one(db)
+    .await
+    .unwrap_or(false);
+    if !history_available {
+        tracing::warn!(
+            "player_data_history is unavailable; raid baseline hydration skipped for guild={}",
+            source_guild_id
+        );
+        return Ok(());
+    }
+
+    let checked_rows: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*)::bigint
+        FROM recruit_tracking_state
+        WHERE source_guild_id = $1
+          AND recruit_since IS NOT NULL
+          AND wynn_username IS NOT NULL
+          AND raid_baseline_total IS NULL
+        "#,
+    )
+    .bind(source_guild_id)
+    .fetch_one(db)
+    .await?;
+
+    if checked_rows == 0 {
+        tracing::info!(
+            "Raid baseline hydration: guild={} checked=0 backfilled=0 unresolved=0",
+            source_guild_id
+        );
+        return Ok(());
+    }
+
+    let backfilled_rows = sqlx::query(
+        r#"
+        WITH candidates AS (
+            SELECT t.source_guild_id
+                 , t.discord_user_id
+                 , (ph.global_data->'raids'->>'total')::bigint AS baseline_total
+                 , ph.scraped_at AS baseline_scraped_at
+            FROM recruit_tracking_state t
+            JOIN LATERAL (
+                SELECT ph.global_data, ph.scraped_at
+                FROM player_data_history ph
+                WHERE lower(ph.username) = lower(t.wynn_username)
+                  AND jsonb_typeof(ph.global_data->'raids'->'total') = 'number'
+                ORDER BY
+                    CASE WHEN ph.scraped_at >= t.recruit_since THEN 0 ELSE 1 END,
+                    ABS(EXTRACT(EPOCH FROM (ph.scraped_at - t.recruit_since))) ASC
+                LIMIT 1
+            ) ph ON TRUE
+            WHERE t.source_guild_id = $1
+              AND t.recruit_since IS NOT NULL
+              AND t.wynn_username IS NOT NULL
+              AND t.raid_baseline_total IS NULL
+        )
+        UPDATE recruit_tracking_state t
+        SET raid_baseline_total = c.baseline_total,
+            raid_baseline_scraped_at = c.baseline_scraped_at,
+            updated_at = now()
+        FROM candidates c
+        WHERE t.source_guild_id = c.source_guild_id
+          AND t.discord_user_id = c.discord_user_id
+          AND t.raid_baseline_total IS NULL
+        "#,
+    )
+    .bind(source_guild_id)
+    .execute(db)
+    .await?
+    .rows_affected() as i64;
+
+    let unresolved_rows = (checked_rows - backfilled_rows).max(0);
+    tracing::info!(
+        "Raid baseline hydration: guild={} checked={} backfilled={} unresolved={}",
+        source_guild_id,
+        checked_rows,
+        backfilled_rows,
+        unresolved_rows
+    );
+    Ok(())
+}
+
 #[derive(sqlx::FromRow)]
 struct RecruitAlertCandidate {
     discord_user_id: i64,
@@ -1851,6 +2000,17 @@ struct RecruitAlertCandidate {
     wynn_username: Option<String>,
     discord_display_name: Option<String>,
     raid_completions: Option<i64>,
+    raid_since_join: Option<i64>,
+}
+
+#[derive(sqlx::FromRow)]
+struct RecruitAlertCandidateRow {
+    discord_user_id: i64,
+    recruit_since: chrono::DateTime<chrono::Utc>,
+    wynn_username: Option<String>,
+    discord_display_name: Option<String>,
+    raid_completions: Option<i64>,
+    raid_baseline_total: Option<i64>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -2077,6 +2237,7 @@ fn build_alert_embed(
     threshold_days: i32,
     elapsed_days: i64,
     raid_completions: Option<i64>,
+    raid_since_join: Option<i64>,
     discord_user_id: i64,
     label: &str,
 ) -> CreateEmbed {
@@ -2102,6 +2263,16 @@ fn build_alert_embed(
             format!(
                 "`{}`",
                 raid_completions
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "unknown".to_string())
+            ),
+            true,
+        )
+        .field(
+            "Raids Since Guild Join",
+            format!(
+                "`{}`",
+                raid_since_join
                     .map(|value| value.to_string())
                     .unwrap_or_else(|| "unknown".to_string())
             ),
@@ -2182,6 +2353,7 @@ async fn handle_preview_alert_command(
         cycle_started_at,
         kind.threshold_days(),
         kind.elapsed_days(),
+        None,
         None,
         preview_user_id,
         kind.label(),
@@ -2803,6 +2975,7 @@ async fn scan_and_send_alerts_inner(
                 candidate.wynn_username.as_deref(),
                 candidate.discord_display_name.as_deref(),
                 candidate.raid_completions,
+                candidate.raid_since_join,
                 4,
                 "WARNING",
                 elapsed.num_days(),
@@ -2821,6 +2994,7 @@ async fn scan_and_send_alerts_inner(
                 candidate.wynn_username.as_deref(),
                 candidate.discord_display_name.as_deref(),
                 candidate.raid_completions,
+                candidate.raid_since_join,
                 7,
                 "ESCALATION",
                 elapsed.num_days(),
@@ -2836,13 +3010,21 @@ async fn fetch_recruit_alert_candidates(
     db: &PgPool,
     source_guild_id: i64,
 ) -> Result<Vec<RecruitAlertCandidate>> {
+    if let Err(e) = hydrate_missing_raid_baselines(db, source_guild_id).await {
+        tracing::warn!(
+            "Failed to hydrate raid baselines before candidate fetch for guild {}: {}",
+            source_guild_id,
+            e
+        );
+    }
+
     let player_data_available: bool =
         sqlx::query_scalar("SELECT COALESCE(to_regclass('public.player_data') IS NOT NULL, false)")
             .fetch_one(db)
             .await
             .unwrap_or(false);
 
-    let candidates: Vec<RecruitAlertCandidate> = if player_data_available {
+    let candidate_rows: Vec<RecruitAlertCandidateRow> = if player_data_available {
         sqlx::query_as(
             r#"
             SELECT t.discord_user_id, t.recruit_since
@@ -2853,6 +3035,7 @@ async fn fetch_recruit_alert_candidates(
                            THEN (pd.global_data->'raids'->>'total')::bigint
                        ELSE NULL
                    END AS raid_completions
+                 , t.raid_baseline_total
             FROM recruit_tracking_state t
             LEFT JOIN player_data pd
               ON t.wynn_username IS NOT NULL
@@ -2872,6 +3055,7 @@ async fn fetch_recruit_alert_candidates(
                  , wynn_username
                  , discord_display_name
                  , NULL::bigint AS raid_completions
+                 , raid_baseline_total
             FROM recruit_tracking_state
             WHERE source_guild_id = $1
               AND state = 'recruit'
@@ -2882,6 +3066,21 @@ async fn fetch_recruit_alert_candidates(
         .fetch_all(db)
         .await?
     };
+
+    let candidates = candidate_rows
+        .into_iter()
+        .map(|row| RecruitAlertCandidate {
+            discord_user_id: row.discord_user_id,
+            recruit_since: row.recruit_since,
+            wynn_username: row.wynn_username,
+            discord_display_name: row.discord_display_name,
+            raid_completions: row.raid_completions,
+            raid_since_join: compute_raids_since_join(
+                row.raid_completions,
+                row.raid_baseline_total,
+            ),
+        })
+        .collect();
 
     Ok(candidates)
 }
@@ -2912,6 +3111,7 @@ async fn run_check_here_preview(
                 4,
                 elapsed.num_days(),
                 candidate.raid_completions,
+                candidate.raid_since_join,
                 candidate.discord_user_id,
                 "WARNING",
             );
@@ -2939,6 +3139,7 @@ async fn run_check_here_preview(
                 7,
                 elapsed.num_days(),
                 candidate.raid_completions,
+                candidate.raid_since_join,
                 candidate.discord_user_id,
                 "ESCALATION",
             );
@@ -2991,6 +3192,7 @@ async fn maybe_send_threshold_alert(
     wynn_username: Option<&str>,
     discord_display_name: Option<&str>,
     raid_completions: Option<i64>,
+    raid_since_join: Option<i64>,
     threshold_days: i32,
     label: &str,
     elapsed_days: i64,
@@ -3042,6 +3244,7 @@ async fn maybe_send_threshold_alert(
             threshold_days,
             elapsed_days,
             raid_completions,
+            raid_since_join,
             discord_user_id,
             label,
         );
@@ -3097,4 +3300,51 @@ async fn maybe_send_threshold_alert(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{compute_raids_since_join, resolve_recruit_since};
+    use chrono::TimeZone;
+
+    #[test]
+    fn compute_raids_since_join_returns_delta_when_values_are_present() {
+        assert_eq!(compute_raids_since_join(Some(150), Some(120)), Some(30));
+    }
+
+    #[test]
+    fn compute_raids_since_join_clamps_negative_delta_to_zero() {
+        assert_eq!(compute_raids_since_join(Some(120), Some(150)), Some(0));
+    }
+
+    #[test]
+    fn compute_raids_since_join_returns_none_when_any_input_missing() {
+        assert_eq!(compute_raids_since_join(None, Some(120)), None);
+        assert_eq!(compute_raids_since_join(Some(150), None), None);
+    }
+
+    #[test]
+    fn resolve_recruit_since_marks_rejoin_for_newer_hint() {
+        let existing = chrono::Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let newer_hint = chrono::Utc.with_ymd_and_hms(2026, 2, 1, 0, 0, 0).unwrap();
+        let (resolved, is_new_cycle) = resolve_recruit_since(Some(existing), Some(newer_hint));
+        assert_eq!(resolved, Some(newer_hint));
+        assert!(is_new_cycle);
+    }
+
+    #[test]
+    fn resolve_recruit_since_keeps_existing_for_unchanged_or_older_hint() {
+        let existing = chrono::Utc.with_ymd_and_hms(2026, 2, 1, 0, 0, 0).unwrap();
+        let older_hint = chrono::Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+
+        let (resolved_older, is_new_cycle_older) =
+            resolve_recruit_since(Some(existing), Some(older_hint));
+        assert_eq!(resolved_older, Some(existing));
+        assert!(!is_new_cycle_older);
+
+        let (resolved_same, is_new_cycle_same) =
+            resolve_recruit_since(Some(existing), Some(existing));
+        assert_eq!(resolved_same, Some(existing));
+        assert!(!is_new_cycle_same);
+    }
 }
