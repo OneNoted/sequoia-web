@@ -10,9 +10,11 @@ use anyhow::{Context, Result};
 use reqwest::Client as HttpClient;
 use serde::Deserialize;
 use serenity::all::{
-    ChannelId, CreateAllowedMentions, CreateEmbed, CreateMessage, EventHandler, GatewayIntents,
-    GuildId, GuildMemberUpdateEvent, Member, Message, Reaction, ReactionType, Ready, RoleId, User,
-    UserId,
+    ChannelId, CommandInteraction, CommandOptionType, CreateAllowedMentions, CreateCommand,
+    CreateCommandOption, CreateEmbed, CreateInteractionResponse, CreateInteractionResponseMessage,
+    CreateMessage, EditInteractionResponse, EventHandler, GatewayIntents, GuildId,
+    GuildMemberUpdateEvent, Interaction, Member, Message, Reaction, ReactionType, Ready, RoleId,
+    User, UserId,
 };
 use serenity::async_trait;
 use serenity::prelude::{Client, Context as DiscordContext};
@@ -34,6 +36,12 @@ const UNHANDLED_COMMAND_PRIMARY: &str = "!check-unhandled";
 const UNHANDLED_COMMAND_ALIAS: &str = "!unhandled-recruits";
 const RUN_CHECK_COMMAND_PRIMARY: &str = "!run-check";
 const RUN_CHECK_COMMAND_ALIAS: &str = "!check-now";
+const SLASH_NOTIFY_REMINDERS: &str = "notify-reminders";
+const SLASH_PREVIEW_REMINDER: &str = "preview-reminder";
+const SLASH_CHECK_UNHANDLED: &str = "check-unhandled";
+const SLASH_RUN_CHECK: &str = "run-check";
+const SLASH_OPTION_MODE: &str = "mode";
+const SLASH_OPTION_DAY: &str = "day";
 
 #[derive(Clone)]
 struct MonitorConfig {
@@ -113,6 +121,10 @@ struct MonitorHandler {
 impl EventHandler for MonitorHandler {
     async fn ready(&self, ctx: DiscordContext, ready: Ready) {
         tracing::info!("Connected as {}", ready.user.tag());
+
+        if let Err(e) = register_guild_slash_commands(&ctx, &self.state.cfg).await {
+            tracing::error!("Failed to register slash commands: {e}");
+        }
 
         if self.tasks_started.swap(true, Ordering::SeqCst) {
             return;
@@ -217,6 +229,16 @@ impl EventHandler for MonitorHandler {
         }
     }
 
+    async fn interaction_create(&self, ctx: DiscordContext, interaction: Interaction) {
+        let Some(command) = interaction.command() else {
+            return;
+        };
+
+        if let Err(e) = handle_slash_command(&ctx, &self.state, &command).await {
+            tracing::warn!("Failed to process slash command {}: {e}", command.data.name);
+        }
+    }
+
     async fn message(&self, ctx: DiscordContext, msg: Message) {
         let preview_handled = match handle_preview_alert_command(&ctx, &self.state, &msg).await {
             Ok(handled) => handled,
@@ -292,9 +314,7 @@ async fn main() -> Result<()> {
 
     let intents = GatewayIntents::GUILDS
         | GatewayIntents::GUILD_MEMBERS
-        | GatewayIntents::GUILD_MESSAGE_REACTIONS
-        | GatewayIntents::GUILD_MESSAGES
-        | GatewayIntents::MESSAGE_CONTENT;
+        | GatewayIntents::GUILD_MESSAGE_REACTIONS;
 
     let mut client = Client::builder(cfg.token, intents)
         .event_handler(MonitorHandler {
@@ -362,6 +382,548 @@ where
             Ok(T::from(parsed))
         })
         .collect()
+}
+
+fn build_monitor_slash_commands() -> Vec<CreateCommand> {
+    vec![
+        CreateCommand::new(SLASH_NOTIFY_REMINDERS)
+            .description("Subscribe/unsubscribe to reminder notifications")
+            .dm_permission(false)
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    SLASH_OPTION_MODE,
+                    "Action: toggle, on, off, or status",
+                )
+                .required(false)
+                .add_string_choice("Toggle", "toggle")
+                .add_string_choice("On", "on")
+                .add_string_choice("Off", "off")
+                .add_string_choice("Status", "status"),
+            ),
+        CreateCommand::new(SLASH_PREVIEW_REMINDER)
+            .description("Send a preview of the recruit reminder embed")
+            .dm_permission(false)
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::Integer,
+                    SLASH_OPTION_DAY,
+                    "Preview Day 4 warning or Day 7 escalation",
+                )
+                .required(false)
+                .add_int_choice("Day 4", 4)
+                .add_int_choice("Day 7", 7),
+            ),
+        CreateCommand::new(SLASH_CHECK_UNHANDLED)
+            .description("List unhandled recruits at Day 4+ or Day 7+")
+            .dm_permission(false)
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::Integer,
+                    SLASH_OPTION_DAY,
+                    "Threshold day to check",
+                )
+                .required(false)
+                .add_int_choice("Day 4", 4)
+                .add_int_choice("Day 7", 7),
+            ),
+        CreateCommand::new(SLASH_RUN_CHECK)
+            .description("Run recruit full sync and alert scan immediately")
+            .dm_permission(false),
+    ]
+}
+
+async fn register_guild_slash_commands(ctx: &DiscordContext, cfg: &MonitorConfig) -> Result<()> {
+    let mut guild_ids = HashSet::new();
+    guild_ids.insert(cfg.source_guild_id);
+
+    for channel_id in [cfg.warning_channel_id, cfg.escalation_channel_id] {
+        if let Ok(channel) = channel_id.to_channel(&ctx.http).await {
+            if let serenity::all::Channel::Guild(guild_channel) = channel {
+                guild_ids.insert(guild_channel.guild_id);
+            }
+        }
+    }
+
+    let commands = build_monitor_slash_commands();
+    for guild_id in guild_ids {
+        guild_id
+            .set_commands(&ctx.http, commands.clone())
+            .await
+            .with_context(|| format!("failed to register slash commands for guild {guild_id}"))?;
+    }
+
+    Ok(())
+}
+
+fn slash_option_string<'a>(command: &'a CommandInteraction, option_name: &str) -> Option<&'a str> {
+    command.data.options().into_iter().find_map(|option| {
+        if option.name != option_name {
+            return None;
+        }
+
+        match option.value {
+            serenity::all::ResolvedValue::String(value) => Some(value),
+            _ => None,
+        }
+    })
+}
+
+fn slash_option_integer(command: &CommandInteraction, option_name: &str) -> Option<i64> {
+    command.data.options().into_iter().find_map(|option| {
+        if option.name != option_name {
+            return None;
+        }
+
+        match option.value {
+            serenity::all::ResolvedValue::Integer(value) => Some(value),
+            _ => None,
+        }
+    })
+}
+
+fn parse_notify_mode(value: &str) -> Option<NotificationRoleCommandAction> {
+    match value.to_ascii_lowercase().as_str() {
+        "toggle" => Some(NotificationRoleCommandAction::Toggle),
+        "on" | "subscribe" | "enable" => Some(NotificationRoleCommandAction::Subscribe),
+        "off" | "unsubscribe" | "disable" => Some(NotificationRoleCommandAction::Unsubscribe),
+        "status" => Some(NotificationRoleCommandAction::Status),
+        _ => None,
+    }
+}
+
+async fn respond_slash_text(
+    ctx: &DiscordContext,
+    command: &CommandInteraction,
+    content: impl Into<String>,
+    ephemeral: bool,
+) -> Result<()> {
+    command
+        .create_response(
+            &ctx.http,
+            CreateInteractionResponse::Message(
+                CreateInteractionResponseMessage::new()
+                    .content(content.into())
+                    .ephemeral(ephemeral),
+            ),
+        )
+        .await?;
+    Ok(())
+}
+
+async fn handle_slash_command(
+    ctx: &DiscordContext,
+    state: &MonitorState,
+    command: &CommandInteraction,
+) -> Result<()> {
+    match command.data.name.as_str() {
+        SLASH_NOTIFY_REMINDERS => handle_slash_notify_reminders(ctx, state, command).await,
+        SLASH_PREVIEW_REMINDER => handle_slash_preview_reminder(ctx, state, command).await,
+        SLASH_CHECK_UNHANDLED => handle_slash_check_unhandled(ctx, state, command).await,
+        SLASH_RUN_CHECK => handle_slash_run_check(ctx, state, command).await,
+        _ => Ok(()),
+    }
+}
+
+async fn handle_slash_notify_reminders(
+    ctx: &DiscordContext,
+    state: &MonitorState,
+    command: &CommandInteraction,
+) -> Result<()> {
+    let Some(guild_id) = command.guild_id else {
+        return respond_slash_text(
+            ctx,
+            command,
+            "This command can only be used inside a server channel.",
+            true,
+        )
+        .await;
+    };
+
+    let Some(role_id) = state.cfg.reminder_notify_role_id else {
+        return respond_slash_text(
+            ctx,
+            command,
+            "Reminder role signup is disabled right now (DISCORD_REMINDER_NOTIFY_ROLE_ID is unset).",
+            true,
+        )
+        .await;
+    };
+
+    let action = slash_option_string(command, SLASH_OPTION_MODE)
+        .and_then(parse_notify_mode)
+        .unwrap_or(NotificationRoleCommandAction::Toggle);
+
+    let member = guild_id.member(&ctx.http, command.user.id).await?;
+    let has_role = member.roles.contains(&role_id);
+
+    let response = match action {
+        NotificationRoleCommandAction::Status => {
+            if has_role {
+                format!(
+                    "You are subscribed to reminder notifications for <@&{}>.",
+                    role_id.get()
+                )
+            } else {
+                format!(
+                    "You are not subscribed to reminder notifications for <@&{}>.",
+                    role_id.get()
+                )
+            }
+        }
+        NotificationRoleCommandAction::Subscribe => {
+            if has_role {
+                format!("You already have <@&{}>.", role_id.get())
+            } else {
+                match member.add_role(&ctx.http, role_id).await {
+                    Ok(_) => format!("Subscribed. You now have <@&{}>.", role_id.get()),
+                    Err(e) => {
+                        tracing::warn!(
+                            "Failed to add reminder notify role {} in guild {}: {}",
+                            role_id,
+                            guild_id,
+                            e
+                        );
+                        "I couldn't add that role. Check bot role hierarchy and `Manage Roles` permission."
+                            .to_string()
+                    }
+                }
+            }
+        }
+        NotificationRoleCommandAction::Unsubscribe => {
+            if !has_role {
+                format!("You do not currently have <@&{}>.", role_id.get())
+            } else {
+                match member.remove_role(&ctx.http, role_id).await {
+                    Ok(_) => format!("Unsubscribed. Removed <@&{}>.", role_id.get()),
+                    Err(e) => {
+                        tracing::warn!(
+                            "Failed to remove reminder notify role {} in guild {}: {}",
+                            role_id,
+                            guild_id,
+                            e
+                        );
+                        "I couldn't remove that role. Check bot role hierarchy and `Manage Roles` permission."
+                            .to_string()
+                    }
+                }
+            }
+        }
+        NotificationRoleCommandAction::Toggle => {
+            if has_role {
+                match member.remove_role(&ctx.http, role_id).await {
+                    Ok(_) => format!("Unsubscribed. Removed <@&{}>.", role_id.get()),
+                    Err(e) => {
+                        tracing::warn!(
+                            "Failed to remove reminder notify role {} in guild {}: {}",
+                            role_id,
+                            guild_id,
+                            e
+                        );
+                        "I couldn't remove that role. Check bot role hierarchy and `Manage Roles` permission."
+                            .to_string()
+                    }
+                }
+            } else {
+                match member.add_role(&ctx.http, role_id).await {
+                    Ok(_) => format!("Subscribed. You now have <@&{}>.", role_id.get()),
+                    Err(e) => {
+                        tracing::warn!(
+                            "Failed to add reminder notify role {} in guild {}: {}",
+                            role_id,
+                            guild_id,
+                            e
+                        );
+                        "I couldn't add that role. Check bot role hierarchy and `Manage Roles` permission."
+                            .to_string()
+                    }
+                }
+            }
+        }
+    };
+
+    respond_slash_text(ctx, command, response, true).await
+}
+
+async fn handle_slash_preview_reminder(
+    ctx: &DiscordContext,
+    state: &MonitorState,
+    command: &CommandInteraction,
+) -> Result<()> {
+    let Some(guild_id) = command.guild_id else {
+        return respond_slash_text(
+            ctx,
+            command,
+            "This command can only be used inside a server channel.",
+            true,
+        )
+        .await;
+    };
+
+    let member = guild_id.member(&ctx.http, command.user.id).await?;
+    if !member_has_command_access(&member, state.cfg.command_role_id) {
+        let role_hint = state
+            .cfg
+            .command_role_id
+            .map(|role| format!("You need <@&{}> to use this command.", role.get()))
+            .unwrap_or_else(|| {
+                "You do not have access to this command (DISCORD_COMMAND_ROLE_ID).".to_string()
+            });
+        return respond_slash_text(ctx, command, role_hint, true).await;
+    }
+
+    let preview_kind = match slash_option_integer(command, SLASH_OPTION_DAY).unwrap_or(4) {
+        4 => PreviewAlertKind::WarningDay4,
+        7 => PreviewAlertKind::EscalationDay7,
+        _ => {
+            return respond_slash_text(
+                ctx,
+                command,
+                "Invalid day. Use 4 (warning) or 7 (escalation).",
+                true,
+            )
+            .await;
+        }
+    };
+
+    let preview_name = command
+        .user
+        .global_name
+        .as_deref()
+        .unwrap_or(command.user.name.as_str())
+        .replace('@', "(at)");
+    let cycle_started_at =
+        chrono::Utc::now() - chrono::Duration::days(preview_kind.elapsed_days());
+    let preview_user_id = command.user.id.get() as i64;
+    let embed = build_alert_embed(
+        &preview_name,
+        cycle_started_at,
+        preview_kind.threshold_days(),
+        preview_kind.elapsed_days(),
+        preview_user_id,
+        preview_kind.label(),
+    );
+
+    command
+        .create_response(
+            &ctx.http,
+            CreateInteractionResponse::Message(
+                CreateInteractionResponseMessage::new()
+                    .content("_Preview only: no DB write, no role ping._")
+                    .embed(embed)
+                    .allowed_mentions(
+                        CreateAllowedMentions::new()
+                            .all_users(false)
+                            .all_roles(false)
+                            .everyone(false)
+                            .replied_user(false),
+                    ),
+            ),
+        )
+        .await?;
+
+    let sent = command.get_response(&ctx.http).await?;
+    for emoji in [REACTION_RESOLVED_MUTE, REACTION_MUTE, REACTION_DISMISS] {
+        if let Err(e) = sent
+            .react(&ctx.http, ReactionType::Unicode(emoji.to_string()))
+            .await
+        {
+            tracing::warn!(
+                "Failed to add reaction {emoji} to slash preview alert {}: {e}",
+                sent.id
+            );
+        }
+    }
+
+    Ok(())
+}
+
+async fn handle_slash_check_unhandled(
+    ctx: &DiscordContext,
+    state: &MonitorState,
+    command: &CommandInteraction,
+) -> Result<()> {
+    let Some(guild_id) = command.guild_id else {
+        return respond_slash_text(
+            ctx,
+            command,
+            "This command can only be used inside a server channel.",
+            true,
+        )
+        .await;
+    };
+
+    let member = guild_id.member(&ctx.http, command.user.id).await?;
+    if !member_has_command_access(&member, state.cfg.command_role_id) {
+        let role_hint = state
+            .cfg
+            .command_role_id
+            .map(|role| format!("You need <@&{}> to use this command.", role.get()))
+            .unwrap_or_else(|| {
+                "You do not have access to this command (DISCORD_COMMAND_ROLE_ID).".to_string()
+            });
+        return respond_slash_text(ctx, command, role_hint, true).await;
+    }
+
+    let threshold_days = match slash_option_integer(command, SLASH_OPTION_DAY).unwrap_or(4) {
+        4 => 4,
+        7 => 7,
+        _ => {
+            return respond_slash_text(
+                ctx,
+                command,
+                "Invalid day. Use 4 (warning) or 7 (escalation).",
+                true,
+            )
+            .await;
+        }
+    };
+
+    let now = chrono::Utc::now();
+    let source_guild_id = state.cfg.source_guild_id.get() as i64;
+    let rows: Vec<UnhandledRecruitRow> = sqlx::query_as(
+        r#"
+        SELECT t.discord_user_id, t.recruit_since, t.wynn_username, t.discord_display_name
+        FROM recruit_tracking_state t
+        LEFT JOIN recruit_alert_events e
+          ON e.source_guild_id = t.source_guild_id
+         AND e.discord_user_id = t.discord_user_id
+         AND e.cycle_started_at = t.recruit_since
+         AND e.threshold_days = $2
+        WHERE t.source_guild_id = $1
+          AND t.state = 'recruit'
+          AND t.recruit_since IS NOT NULL
+          AND t.recruit_since <= ($3::timestamptz - ($2::int * interval '1 day'))
+          AND NOT EXISTS (
+                SELECT 1
+                FROM recruit_alert_suppressions s
+                WHERE s.source_guild_id = t.source_guild_id
+                  AND s.discord_user_id = t.discord_user_id
+                  AND s.cycle_started_at = t.recruit_since
+          )
+          AND COALESCE(e.action_status, 'open') = 'open'
+        ORDER BY t.recruit_since ASC
+        "#,
+    )
+    .bind(source_guild_id)
+    .bind(threshold_days)
+    .bind(now)
+    .fetch_all(&state.db)
+    .await?;
+
+    if rows.is_empty() {
+        return respond_slash_text(
+            ctx,
+            command,
+            format!(
+                "No unhandled recruits at or above Day {} in the monitored source guild.",
+                threshold_days
+            ),
+            false,
+        )
+        .await;
+    }
+
+    let preview_count = rows.len().min(20);
+    let mut lines = Vec::with_capacity(preview_count);
+    for row in rows.iter().take(preview_count) {
+        let name = row
+            .wynn_username
+            .as_deref()
+            .or(row.discord_display_name.as_deref())
+            .map(|v| v.replace('@', "(at)"))
+            .unwrap_or_else(|| format!("discord-user-{}", row.discord_user_id));
+        let elapsed_days = now.signed_duration_since(row.recruit_since).num_days();
+        lines.push(format!(
+            "• `{name}` — day `{elapsed_days}` — joined <t:{}:R> — id `{}`",
+            row.recruit_since.timestamp(),
+            row.discord_user_id
+        ));
+    }
+    if rows.len() > preview_count {
+        lines.push(format!("…and {} more.", rows.len() - preview_count));
+    }
+
+    let embed = CreateEmbed::new()
+        .title(format!(
+            "Unhandled Recruits (Day {}+) — Source Guild",
+            threshold_days
+        ))
+        .color(0x5865F2)
+        .description(lines.join("\n"))
+        .footer(serenity::all::CreateEmbedFooter::new(format!(
+            "Count: {} • command: /{} {}",
+            rows.len(),
+            SLASH_CHECK_UNHANDLED,
+            threshold_days
+        )));
+
+    command
+        .create_response(
+            &ctx.http,
+            CreateInteractionResponse::Message(CreateInteractionResponseMessage::new().embed(embed)),
+        )
+        .await?;
+    Ok(())
+}
+
+async fn handle_slash_run_check(
+    ctx: &DiscordContext,
+    state: &MonitorState,
+    command: &CommandInteraction,
+) -> Result<()> {
+    let Some(guild_id) = command.guild_id else {
+        return respond_slash_text(
+            ctx,
+            command,
+            "This command can only be used inside a server channel.",
+            true,
+        )
+        .await;
+    };
+
+    let member = guild_id.member(&ctx.http, command.user.id).await?;
+    if !member_has_command_access(&member, state.cfg.command_role_id) {
+        let role_hint = state
+            .cfg
+            .command_role_id
+            .map(|role| format!("You need <@&{}> to use this command.", role.get()))
+            .unwrap_or_else(|| {
+                "You do not have access to this command (DISCORD_COMMAND_ROLE_ID).".to_string()
+            });
+        return respond_slash_text(ctx, command, role_hint, true).await;
+    }
+
+    command.defer_ephemeral(&ctx.http).await?;
+
+    if let Err(e) = full_sync_members(&ctx.http, state).await {
+        command
+            .edit_response(
+                &ctx.http,
+                EditInteractionResponse::new().content(format!("On-demand sync failed: {e}")),
+            )
+            .await?;
+        return Ok(());
+    }
+
+    if let Err(e) = scan_and_send_alerts(&ctx.http, state).await {
+        command
+            .edit_response(
+                &ctx.http,
+                EditInteractionResponse::new()
+                    .content(format!("On-demand alert scan failed: {e}")),
+            )
+            .await?;
+        return Ok(());
+    }
+
+    command
+        .edit_response(
+            &ctx.http,
+            EditInteractionResponse::new().content("On-demand recruit check completed."),
+        )
+        .await?;
+    Ok(())
 }
 
 async fn ensure_monitor_schema(db: &PgPool) -> Result<()> {

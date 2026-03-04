@@ -83,10 +83,11 @@ Notes:
 - Docker images use `cargo-chef` planner/cook layers to cache Rust dependencies between redeploys.
 - Recruit monitor time thresholds use Wynncraft guild join timestamps matched against Discord names (nickname/global name/username token matching).
 - Day 4 reminder alerts optionally ping `DISCORD_REMINDER_NOTIFY_ROLE_ID` when configured.
-- Users can self-subscribe/unsubscribe the reminder role with `!notify-reminders [on|off|toggle|status]` (alias: `!notify-role`).
-- `!preview-reminder [4|7|warning|escalation]` (alias: `!preview-alert`) sends a test alert preview.
-- `!check-unhandled [4|7|warning|escalation]` (alias: `!unhandled-recruits`) lists unhandled recruits (default Day 4).
-- `!run-check` (alias: `!check-now`) runs full sync + alert scan on demand.
+- Use slash commands:
+- `/notify-reminders [mode]` (`toggle`/`on`/`off`/`status`) for reminder-role signup.
+- `/preview-reminder [day]` (`4` or `7`) for a test alert preview.
+- `/check-unhandled [day]` (`4` default or `7`) for unhandled recruits.
+- `/run-check` to run full sync + alert scan on demand.
 - Command access for preview/check commands can be restricted via `DISCORD_COMMAND_ROLE_ID`; if unset, they are open to all users.
 - `web` and `bot` both auto-create required tables/schemas on startup.
 
