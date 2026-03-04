@@ -97,18 +97,45 @@ Split stacks (recommended to avoid rebuilding frontend for bot-only changes):
 3. Set env vars from `.env.coolify.web.example` and `.env.coolify.bot.example`.
 4. Point both resources to the same DB URL if you want shared state.
 
+Split stacks quick bootstrap (recommended):
+1. Export the values you already know:
+
+```bash
+export DATABASE_URL='postgres://user:password@host:5432/sequoia_web'
+export DISCORD_BOT_TOKEN='...'
+export DISCORD_SOURCE_GUILD_ID='...'
+export DISCORD_RECRUIT_ROLE_ID='...'
+export DISCORD_PROMOTED_ROLE_IDS='role1,role2'
+export DISCORD_WARNING_CHANNEL_ID='...'
+export DISCORD_ESCALATION_CHANNEL_ID='...'
+```
+
+2. Generate local ready-to-paste env files:
+
+```bash
+./scripts/coolify-split-setup.sh
+```
+
+3. Copy values from:
+   - `.env.coolify.web.local` into the web resource env panel
+   - `.env.coolify.bot.local` into the bot resource env panel
+
 Notes:
 - All-in-one stack includes a Postgres container (`db`) with persistent volume (`db_data`).
 - Split stacks expect external DB URLs (`DATABASE_URL`, `BOT_DATABASE_URL`) from your DB resource.
+- DB resource network defaults:
+  - leave `Ports Mappings` empty (or use `5432:5432` only if Coolify forces a mapping)
+  - do not use `3000:5432`
+  - keep `Make it publicly available` disabled unless you explicitly need external DB access
 - Compose defaults are tuned for faster startup catch-up (`DATABASE_MAX_CONNECTIONS=20`, `PLAYER_MAX_CONCURRENCY=20`, `PLAYER_SUCCESSES_PER_MINUTE=90`).
 - Docker images use `cargo-chef` planner/cook layers to cache Rust dependencies between redeploys.
 - Recruit monitor time thresholds use Wynncraft guild join timestamps matched against Discord names (nickname/global name/username token matching).
 - Day 4 reminder alerts optionally ping `DISCORD_REMINDER_NOTIFY_ROLE_ID` when configured.
-- Use slash commands:
-- `/notify-reminders [mode]` (`toggle`/`on`/`off`/`status`) for reminder-role signup.
-- `/preview-reminder [day]` (`4` or `7`) for a test alert preview.
-- `/check-unhandled [day]` (custom `1-365`, default `4`) for unhandled recruits.
-- `/run-check` to run full sync + alert scan on demand.
+- Slash commands:
+  - `/notify-reminders [mode]` (`toggle`/`on`/`off`/`status`) for reminder-role signup.
+  - `/preview-reminder [day]` (`4` or `7`) for a test alert preview.
+  - `/check-unhandled [day]` (custom `1-365`, default `4`) for unhandled recruits.
+  - `/run-check` to run full sync + alert scan on demand.
 - Command access for preview/check commands can be restricted via `DISCORD_COMMAND_ROLE_ID`; if unset, they are open to all users.
 - `web` and `bot` both auto-create required tables/schemas on startup.
 
