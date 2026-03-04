@@ -13,8 +13,7 @@ use serenity::all::{
     ChannelId, CommandInteraction, CommandOptionType, CreateAllowedMentions, CreateCommand,
     CreateCommandOption, CreateEmbed, CreateInteractionResponse, CreateInteractionResponseMessage,
     CreateMessage, EditInteractionResponse, EventHandler, GatewayIntents, GuildId,
-    GuildMemberUpdateEvent, Interaction, Member, Message, Reaction, ReactionType, Ready, RoleId,
-    User, UserId,
+    GuildMemberUpdateEvent, Interaction, Member, Message, Ready, RoleId, User, UserId,
 };
 use serenity::async_trait;
 use serenity::prelude::{Client, Context as DiscordContext};
@@ -25,9 +24,6 @@ const HOURS_BEFORE_ESCALATION: i64 = 168;
 const ADVISORY_LOCK_KEY: i64 = 913_221_004;
 const WYNNCRAFT_API: &str = "https://api.wynncraft.com/v3";
 const DEFAULT_WYNN_GUILD_NAME: &str = "Sequoia";
-const REACTION_VOTE_AGREE: &str = "✅";
-const REACTION_VOTE_HOURGLASS: &str = "⏳";
-const REACTION_VOTE_DISAGREE: &str = "❌";
 const NOTIFY_ROLE_COMMAND_PRIMARY: &str = "!notify-reminders";
 const NOTIFY_ROLE_COMMAND_ALIAS: &str = "!notify-role";
 const PREVIEW_COMMAND_PRIMARY: &str = "!preview-reminder";
@@ -48,13 +44,6 @@ const SLASH_OPTION_DAY: &str = "day";
 const MIN_UNHANDLED_DAY: i32 = 1;
 const MAX_UNHANDLED_DAY: i32 = 365;
 
-#[derive(Clone, Copy, Debug)]
-enum VoteRouteMode {
-    Mirror,
-    VoteOnly,
-    DayOnly,
-}
-
 #[derive(Clone)]
 struct MonitorConfig {
     token: String,
@@ -64,8 +53,6 @@ struct MonitorConfig {
     wynn_guild_name: String,
     warning_channel_id: Option<ChannelId>,
     escalation_channel_id: Option<ChannelId>,
-    vote_channel_id: Option<ChannelId>,
-    vote_route_mode: VoteRouteMode,
     reminder_notify_role_id: Option<RoleId>,
     command_role_id: Option<RoleId>,
     scan_interval: Duration,
@@ -90,9 +77,6 @@ impl MonitorConfig {
         let warning_channel_id = parse_optional_id::<ChannelId>("DISCORD_WARNING_CHANNEL_ID")?;
         let escalation_channel_id =
             parse_optional_id::<ChannelId>("DISCORD_ESCALATION_CHANNEL_ID")?;
-        let vote_channel_id = parse_optional_id::<ChannelId>("DISCORD_VOTE_CHANNEL_ID")?;
-        let vote_route_mode =
-            parse_vote_route_mode(env::var("DISCORD_VOTE_ROUTE_MODE").ok().as_deref())?;
         let reminder_notify_role_id =
             parse_optional_id::<RoleId>("DISCORD_REMINDER_NOTIFY_ROLE_ID")?;
         let command_role_id = parse_optional_id::<RoleId>("DISCORD_COMMAND_ROLE_ID")?;
@@ -114,8 +98,6 @@ impl MonitorConfig {
             wynn_guild_name,
             warning_channel_id,
             escalation_channel_id,
-            vote_channel_id,
-            vote_route_mode,
             reminder_notify_role_id,
             command_role_id,
             scan_interval: Duration::from_secs(scan_interval_secs.max(60)),
@@ -127,51 +109,23 @@ impl MonitorConfig {
 
     fn day_channel_for_threshold(&self, threshold_days: i32) -> Option<ChannelId> {
         match threshold_days {
-            4 => self.warning_channel_id,
-            7 => self.escalation_channel_id,
+            4 => self.warning_channel_id.or(self.escalation_channel_id),
+            7 => self.escalation_channel_id.or(self.warning_channel_id),
             _ => None,
         }
     }
 
     fn resolve_alert_destinations(&self, threshold_days: i32) -> Vec<ChannelId> {
-        let day_channel = self.day_channel_for_threshold(threshold_days);
-        let vote_channel = self.vote_channel_id;
-        let mut out = Vec::new();
-
-        let mut push_unique = |channel_id: Option<ChannelId>| {
-            if let Some(channel_id) = channel_id {
-                if !out.contains(&channel_id) {
-                    out.push(channel_id);
-                }
-            }
-        };
-
-        match self.vote_route_mode {
-            VoteRouteMode::Mirror => {
-                push_unique(vote_channel);
-                push_unique(day_channel);
-            }
-            VoteRouteMode::VoteOnly => {
-                push_unique(vote_channel);
-            }
-            VoteRouteMode::DayOnly => {
-                push_unique(day_channel);
-                if day_channel.is_none() {
-                    push_unique(vote_channel);
-                }
-            }
-        }
-
-        out
+        self.day_channel_for_threshold(threshold_days)
+            .into_iter()
+            .collect()
     }
 
     fn validate_destinations(&self) -> Result<()> {
-        for threshold_days in [4, 7] {
-            if self.resolve_alert_destinations(threshold_days).is_empty() {
-                anyhow::bail!(
-                    "No alert destination configured for Day {threshold_days}. Set one or more of DISCORD_WARNING_CHANNEL_ID / DISCORD_ESCALATION_CHANNEL_ID / DISCORD_VOTE_CHANNEL_ID and adjust DISCORD_VOTE_ROUTE_MODE."
-                );
-            }
+        if self.warning_channel_id.is_none() && self.escalation_channel_id.is_none() {
+            anyhow::bail!(
+                "No alert destination configured. Set DISCORD_WARNING_CHANNEL_ID and/or DISCORD_ESCALATION_CHANNEL_ID."
+            );
         }
         Ok(())
     }
@@ -295,12 +249,6 @@ impl EventHandler for MonitorHandler {
         }
     }
 
-    async fn reaction_add(&self, ctx: DiscordContext, reaction: Reaction) {
-        if let Err(e) = handle_alert_reaction(&ctx, &self.state, reaction).await {
-            tracing::warn!("Failed to process reaction_add: {e}");
-        }
-    }
-
     async fn interaction_create(&self, ctx: DiscordContext, interaction: Interaction) {
         let Some(command) = interaction.command() else {
             return;
@@ -399,9 +347,7 @@ async fn main() -> Result<()> {
             .context("Failed to build HTTP client")?,
     });
 
-    let intents = GatewayIntents::GUILDS
-        | GatewayIntents::GUILD_MEMBERS
-        | GatewayIntents::GUILD_MESSAGE_REACTIONS;
+    let intents = GatewayIntents::GUILDS | GatewayIntents::GUILD_MEMBERS;
 
     let mut client = Client::builder(cfg.token, intents)
         .event_handler(MonitorHandler {
@@ -456,23 +402,6 @@ where
         .parse()
         .with_context(|| format!("{key} must be a numeric Discord snowflake"))?;
     Ok(Some(T::from(parsed)))
-}
-
-fn parse_vote_route_mode(raw: Option<&str>) -> Result<VoteRouteMode> {
-    let Some(raw) = raw.map(str::trim) else {
-        return Ok(VoteRouteMode::Mirror);
-    };
-
-    if raw.is_empty() {
-        return Ok(VoteRouteMode::Mirror);
-    }
-
-    match raw.to_ascii_lowercase().as_str() {
-        "mirror" => Ok(VoteRouteMode::Mirror),
-        "vote_only" | "vote-only" | "vote" => Ok(VoteRouteMode::VoteOnly),
-        "day_only" | "day-only" | "day" => Ok(VoteRouteMode::DayOnly),
-        _ => anyhow::bail!("DISCORD_VOTE_ROUTE_MODE must be one of: mirror, vote_only, day_only"),
-    }
 }
 
 fn parse_id_set<T>(raw: &str) -> Result<HashSet<T>>
@@ -547,13 +476,9 @@ async fn register_guild_slash_commands(ctx: &DiscordContext, cfg: &MonitorConfig
     let mut guild_ids = HashSet::new();
     guild_ids.insert(cfg.source_guild_id);
 
-    for channel_id in [
-        cfg.warning_channel_id,
-        cfg.escalation_channel_id,
-        cfg.vote_channel_id,
-    ]
-    .into_iter()
-    .flatten()
+    for channel_id in [cfg.warning_channel_id, cfg.escalation_channel_id]
+        .into_iter()
+        .flatten()
     {
         if let Ok(channel) = channel_id.to_channel(&ctx.http).await {
             if let serenity::all::Channel::Guild(guild_channel) = channel {
@@ -841,23 +766,6 @@ async fn handle_slash_preview_reminder(
         )
         .await?;
 
-    let sent = command.get_response(&ctx.http).await?;
-    for emoji in [
-        REACTION_VOTE_AGREE,
-        REACTION_VOTE_HOURGLASS,
-        REACTION_VOTE_DISAGREE,
-    ] {
-        if let Err(e) = sent
-            .react(&ctx.http, ReactionType::Unicode(emoji.to_string()))
-            .await
-        {
-            tracing::warn!(
-                "Failed to add reaction {emoji} to slash preview alert {}: {e}",
-                sent.id
-            );
-        }
-    }
-
     Ok(())
 }
 
@@ -927,10 +835,6 @@ async fn handle_slash_check_unhandled(
           AND NOT EXISTS (
                 SELECT 1
                 FROM recruit_alert_events e
-                JOIN recruit_alert_votes v
-                  ON v.source_guild_id = e.source_guild_id
-                 AND v.channel_id = e.channel_id
-                 AND v.message_id = e.message_id
                 WHERE e.source_guild_id = t.source_guild_id
                   AND e.discord_user_id = t.discord_user_id
                   AND e.cycle_started_at = t.recruit_since
@@ -1219,61 +1123,6 @@ async fn ensure_monitor_schema(db: &PgPool) -> Result<()> {
 
     sqlx::query(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_recruit_alert_events_cycle_threshold_channel ON recruit_alert_events(source_guild_id, discord_user_id, cycle_started_at, threshold_days, channel_id)",
-    )
-    .execute(db)
-    .await?;
-
-    sqlx::query(
-        "ALTER TABLE recruit_alert_events ADD COLUMN IF NOT EXISTS action_status TEXT NOT NULL DEFAULT 'open'",
-    )
-    .execute(db)
-    .await?;
-    sqlx::query(
-        "ALTER TABLE recruit_alert_events ADD COLUMN IF NOT EXISTS action_by_user_id BIGINT",
-    )
-    .execute(db)
-    .await?;
-    sqlx::query("ALTER TABLE recruit_alert_events ADD COLUMN IF NOT EXISTS action_at TIMESTAMPTZ")
-        .execute(db)
-        .await?;
-
-    sqlx::query(
-        r#"
-        CREATE TABLE IF NOT EXISTS recruit_alert_suppressions (
-            source_guild_id BIGINT NOT NULL,
-            discord_user_id BIGINT NOT NULL,
-            cycle_started_at TIMESTAMPTZ NOT NULL,
-            mode TEXT NOT NULL CHECK (mode IN ('resolved_muted', 'muted')),
-            set_by_user_id BIGINT NOT NULL,
-            set_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-            PRIMARY KEY (source_guild_id, discord_user_id, cycle_started_at)
-        )
-        "#,
-    )
-    .execute(db)
-    .await?;
-
-    sqlx::query(
-        r#"
-        CREATE TABLE IF NOT EXISTS recruit_alert_votes (
-            source_guild_id BIGINT NOT NULL,
-            channel_id BIGINT NOT NULL,
-            message_id BIGINT NOT NULL,
-            discord_user_id BIGINT NOT NULL,
-            cycle_started_at TIMESTAMPTZ NOT NULL,
-            threshold_days INT NOT NULL CHECK (threshold_days IN (4, 7)),
-            voter_user_id BIGINT NOT NULL,
-            vote TEXT NOT NULL CHECK (vote IN ('agree', 'hourglass', 'disagree')),
-            voted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-            PRIMARY KEY (source_guild_id, channel_id, message_id, voter_user_id)
-        )
-        "#,
-    )
-    .execute(db)
-    .await?;
-
-    sqlx::query(
-        "CREATE INDEX IF NOT EXISTS idx_recruit_alert_votes_message ON recruit_alert_votes(source_guild_id, channel_id, message_id)",
     )
     .execute(db)
     .await?;
@@ -2014,14 +1863,6 @@ struct RecruitAlertCandidateRow {
 }
 
 #[derive(sqlx::FromRow)]
-struct AlertMessageRow {
-    source_guild_id: i64,
-    discord_user_id: i64,
-    cycle_started_at: chrono::DateTime<chrono::Utc>,
-    threshold_days: i32,
-}
-
-#[derive(sqlx::FromRow)]
 struct UnhandledRecruitRow {
     discord_user_id: i64,
     recruit_since: chrono::DateTime<chrono::Utc>,
@@ -2062,34 +1903,6 @@ impl PreviewAlertKind {
         match self {
             Self::WarningDay4 => "WARNING",
             Self::EscalationDay7 => "ESCALATION",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-enum AlertVoteChoice {
-    Agree,
-    Hourglass,
-    Disagree,
-}
-
-impl AlertVoteChoice {
-    fn from_emoji(emoji: &ReactionType) -> Option<Self> {
-        match emoji {
-            ReactionType::Unicode(value) if value == REACTION_VOTE_AGREE => Some(Self::Agree),
-            ReactionType::Unicode(value) if value == REACTION_VOTE_HOURGLASS => {
-                Some(Self::Hourglass)
-            }
-            ReactionType::Unicode(value) if value == REACTION_VOTE_DISAGREE => Some(Self::Disagree),
-            _ => None,
-        }
-    }
-
-    fn as_db_value(self) -> &'static str {
-        match self {
-            Self::Agree => "agree",
-            Self::Hourglass => "hourglass",
-            Self::Disagree => "disagree",
         }
     }
 }
@@ -2285,11 +2098,6 @@ fn build_alert_embed(
         )
         .field("Discord User", format!("<@{discord_user_id}>"), true)
         .field("Discord User ID", format!("`{discord_user_id}`"), false)
-        .field(
-            "Vote",
-            format!("{REACTION_VOTE_AGREE} {REACTION_VOTE_HOURGLASS} {REACTION_VOTE_DISAGREE}"),
-            false,
-        )
 }
 
 async fn handle_preview_alert_command(
@@ -2359,7 +2167,7 @@ async fn handle_preview_alert_command(
         kind.label(),
     );
 
-    let sent = message
+    message
         .channel_id
         .send_message(
             &ctx.http,
@@ -2375,22 +2183,6 @@ async fn handle_preview_alert_command(
                 ),
         )
         .await?;
-
-    for emoji in [
-        REACTION_VOTE_AGREE,
-        REACTION_VOTE_HOURGLASS,
-        REACTION_VOTE_DISAGREE,
-    ] {
-        if let Err(e) = sent
-            .react(&ctx.http, ReactionType::Unicode(emoji.to_string()))
-            .await
-        {
-            tracing::warn!(
-                "Failed to add reaction {emoji} to preview alert {}: {e}",
-                sent.id
-            );
-        }
-    }
 
     Ok(true)
 }
@@ -2457,10 +2249,6 @@ async fn handle_unhandled_recruits_command(
           AND NOT EXISTS (
                 SELECT 1
                 FROM recruit_alert_events e
-                JOIN recruit_alert_votes v
-                  ON v.source_guild_id = e.source_guild_id
-                 AND v.channel_id = e.channel_id
-                 AND v.message_id = e.message_id
                 WHERE e.source_guild_id = t.source_guild_id
                   AND e.discord_user_id = t.discord_user_id
                   AND e.cycle_started_at = t.recruit_since
@@ -2832,106 +2620,6 @@ async fn handle_notification_role_command(
     Ok(true)
 }
 
-async fn handle_alert_reaction(
-    ctx: &DiscordContext,
-    state: &MonitorState,
-    reaction: Reaction,
-) -> Result<()> {
-    let Some(vote) = AlertVoteChoice::from_emoji(&reaction.emoji) else {
-        return Ok(());
-    };
-    let Some(actor_id) = reaction.user_id else {
-        return Ok(());
-    };
-
-    let actor = reaction.user(&ctx.http).await?;
-    if actor.bot {
-        return Ok(());
-    }
-
-    let channel_id = reaction.channel_id.get() as i64;
-    let message_id = reaction.message_id.get() as i64;
-    let now = chrono::Utc::now();
-
-    let event: Option<AlertMessageRow> = sqlx::query_as(
-        r#"
-        SELECT source_guild_id, discord_user_id, cycle_started_at, threshold_days
-        FROM recruit_alert_events
-        WHERE channel_id = $1
-          AND message_id = $2
-        LIMIT 1
-        "#,
-    )
-    .bind(channel_id)
-    .bind(message_id)
-    .fetch_optional(&state.db)
-    .await?;
-
-    let Some(event) = event else {
-        return Ok(());
-    };
-
-    sqlx::query(
-        r#"
-        INSERT INTO recruit_alert_votes (
-            source_guild_id,
-            channel_id,
-            message_id,
-            discord_user_id,
-            cycle_started_at,
-            threshold_days,
-            voter_user_id,
-            vote,
-            voted_at
-        )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-        ON CONFLICT (source_guild_id, channel_id, message_id, voter_user_id)
-        DO UPDATE SET
-            vote = EXCLUDED.vote,
-            voted_at = EXCLUDED.voted_at
-        "#,
-    )
-    .bind(event.source_guild_id)
-    .bind(channel_id)
-    .bind(message_id)
-    .bind(event.discord_user_id)
-    .bind(event.cycle_started_at)
-    .bind(event.threshold_days)
-    .bind(actor_id.get() as i64)
-    .bind(vote.as_db_value())
-    .bind(now)
-    .execute(&state.db)
-    .await?;
-
-    sqlx::query(
-        r#"
-        UPDATE recruit_alert_events
-        SET action_status = 'voted',
-            action_by_user_id = $3,
-            action_at = $4
-        WHERE channel_id = $1
-          AND message_id = $2
-        "#,
-    )
-    .bind(channel_id)
-    .bind(message_id)
-    .bind(actor_id.get() as i64)
-    .bind(now)
-    .execute(&state.db)
-    .await?;
-
-    tracing::info!(
-        "Alert vote recorded: guild={} user={} cycle={} vote={} by={}",
-        event.source_guild_id,
-        event.discord_user_id,
-        event.cycle_started_at,
-        vote.as_db_value(),
-        actor_id
-    );
-
-    Ok(())
-}
-
 async fn scan_and_send_alerts(http: &serenity::http::Http, state: &MonitorState) -> Result<()> {
     let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
         .bind(ADVISORY_LOCK_KEY)
@@ -3115,7 +2803,7 @@ async fn run_check_here_preview(
                 candidate.discord_user_id,
                 "WARNING",
             );
-            let sent = channel_id
+            channel_id
                 .send_message(
                     http,
                     CreateMessage::new().embed(embed).allowed_mentions(
@@ -3128,7 +2816,6 @@ async fn run_check_here_preview(
                 )
                 .await
                 .context("failed to send WARNING preview alert")?;
-            add_vote_reactions(http, &sent).await;
             sent_count += 1;
         }
 
@@ -3143,7 +2830,7 @@ async fn run_check_here_preview(
                 candidate.discord_user_id,
                 "ESCALATION",
             );
-            let sent = channel_id
+            channel_id
                 .send_message(
                     http,
                     CreateMessage::new().embed(embed).allowed_mentions(
@@ -3156,30 +2843,11 @@ async fn run_check_here_preview(
                 )
                 .await
                 .context("failed to send ESCALATION preview alert")?;
-            add_vote_reactions(http, &sent).await;
             sent_count += 1;
         }
     }
 
     Ok(sent_count)
-}
-
-async fn add_vote_reactions(http: &serenity::http::Http, message: &Message) {
-    for emoji in [
-        REACTION_VOTE_AGREE,
-        REACTION_VOTE_HOURGLASS,
-        REACTION_VOTE_DISAGREE,
-    ] {
-        if let Err(e) = message
-            .react(http, ReactionType::Unicode(emoji.to_string()))
-            .await
-        {
-            tracing::warn!(
-                "Failed to add reaction {emoji} to message {}: {e}",
-                message.id
-            );
-        }
-    }
 }
 
 async fn maybe_send_threshold_alert(
@@ -3271,8 +2939,6 @@ async fn maybe_send_threshold_alert(
             .send_message(http, outbound)
             .await
             .with_context(|| format!("failed to send {label} alert"))?;
-
-        add_vote_reactions(http, &message).await;
 
         sqlx::query(
             r#"

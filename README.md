@@ -66,8 +66,6 @@ Manual values for all-in-one stack (`docker-compose.coolify.yml`):
 - `DISCORD_PROMOTED_ROLE_IDS`
 - `DISCORD_WARNING_CHANNEL_ID` (optional; day 4 channel)
 - `DISCORD_ESCALATION_CHANNEL_ID` (optional; day 7 channel)
-- `DISCORD_VOTE_CHANNEL_ID` (optional; dedicated vote channel)
-- `DISCORD_VOTE_ROUTE_MODE` (optional; `mirror` default, or `vote_only`, `day_only`)
 - `DISCORD_REMINDER_NOTIFY_ROLE_ID` (optional; disable by leaving empty)
 - `DISCORD_COMMAND_ROLE_ID` (optional; role required for check/preview commands)
 - `WYNN_GUILD_NAME` (optional, default `Sequoia`)
@@ -111,8 +109,6 @@ export DISCORD_RECRUIT_ROLE_ID='...'
 export DISCORD_PROMOTED_ROLE_IDS='role1,role2'
 export DISCORD_WARNING_CHANNEL_ID='...'
 export DISCORD_ESCALATION_CHANNEL_ID='...'
-export DISCORD_VOTE_CHANNEL_ID='...'
-export DISCORD_VOTE_ROUTE_MODE='mirror'
 ```
 
 2. Generate local ready-to-paste env files:
@@ -139,15 +135,15 @@ Notes:
   - `Guild Raids` shows the recruit's current total raids from latest `player_data`.
   - `Raids Since Guild Join` uses a persisted baseline (taken near Wynncraft join time from `player_data_history`) and shows `unknown` when a baseline cannot be determined.
 - Alert routing:
-  - `DISCORD_VOTE_ROUTE_MODE=mirror` posts to vote channel and day channel when both are configured.
-  - `vote_only` posts only to `DISCORD_VOTE_CHANNEL_ID`.
-  - `day_only` posts to day channels, with vote channel fallback if day channel is unset.
+  - Alerts are reminder-only (no voting reactions).
+  - Set `DISCORD_WARNING_CHANNEL_ID` and/or `DISCORD_ESCALATION_CHANNEL_ID`.
+  - If only one of those is set, it is used for both Day 4 and Day 7 alerts.
 - Day 4 reminder alerts optionally ping `DISCORD_REMINDER_NOTIFY_ROLE_ID` when configured.
 - Slash commands:
   - `/notify-reminders [mode]` (`toggle`/`on`/`off`/`status`) for reminder-role signup.
   - `/preview-reminder [day]` (`4` or `7`) for a test alert preview.
   - `/check-unhandled [day]` (custom `1-365`, default `4`) for unhandled recruits.
-  - `/run-check` to run full sync + alert scan on demand (routes alerts using configured destination mode).
+  - `/run-check` to run full sync + alert scan on demand.
   - `/run-check-here` to run full sync + check immediately and post due alert previews in the current channel (no DB write, no role ping).
 - Text command equivalents:
   - `!run-check` / `!check-now`
@@ -225,8 +221,6 @@ DISCORD_RECRUIT_ROLE_ID=... \
 DISCORD_PROMOTED_ROLE_IDS=... \
 DISCORD_WARNING_CHANNEL_ID=... \
 DISCORD_ESCALATION_CHANNEL_ID=... \
-DISCORD_VOTE_CHANNEL_ID=... \
-DISCORD_VOTE_ROUTE_MODE=mirror \
 DISCORD_REMINDER_NOTIFY_ROLE_ID=... \
 DISCORD_COMMAND_ROLE_ID=... \
 WYNN_GUILD_NAME=Sequoia \

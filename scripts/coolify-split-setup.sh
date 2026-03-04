@@ -24,8 +24,6 @@ Recognized shell env vars:
   DISCORD_PROMOTED_ROLE_IDS
   DISCORD_WARNING_CHANNEL_ID
   DISCORD_ESCALATION_CHANNEL_ID
-  DISCORD_VOTE_CHANNEL_ID
-  DISCORD_VOTE_ROUTE_MODE
   DISCORD_REMINDER_NOTIFY_ROLE_ID
   DISCORD_COMMAND_ROLE_ID
   WYNN_GUILD_NAME
@@ -68,8 +66,6 @@ discord_recruit_role_id="${DISCORD_RECRUIT_ROLE_ID:-}"
 discord_promoted_role_ids="${DISCORD_PROMOTED_ROLE_IDS:-}"
 discord_warning_channel_id="${DISCORD_WARNING_CHANNEL_ID:-}"
 discord_escalation_channel_id="${DISCORD_ESCALATION_CHANNEL_ID:-}"
-discord_vote_channel_id="${DISCORD_VOTE_CHANNEL_ID:-}"
-discord_vote_route_mode="${DISCORD_VOTE_ROUTE_MODE:-mirror}"
 discord_reminder_notify_role_id="${DISCORD_REMINDER_NOTIFY_ROLE_ID:-}"
 discord_command_role_id="${DISCORD_COMMAND_ROLE_ID:-}"
 wynn_guild_name="${WYNN_GUILD_NAME:-Sequoia}"
@@ -91,8 +87,6 @@ DISCORD_RECRUIT_ROLE_ID=$discord_recruit_role_id
 DISCORD_PROMOTED_ROLE_IDS=$discord_promoted_role_ids
 DISCORD_WARNING_CHANNEL_ID=$discord_warning_channel_id
 DISCORD_ESCALATION_CHANNEL_ID=$discord_escalation_channel_id
-DISCORD_VOTE_CHANNEL_ID=$discord_vote_channel_id
-DISCORD_VOTE_ROUTE_MODE=$discord_vote_route_mode
 DISCORD_REMINDER_NOTIFY_ROLE_ID=$discord_reminder_notify_role_id
 DISCORD_COMMAND_ROLE_ID=$discord_command_role_id
 WYNN_GUILD_NAME=$wynn_guild_name
@@ -123,26 +117,9 @@ missing=()
 [[ -z "$discord_source_guild_id" ]] && missing+=("DISCORD_SOURCE_GUILD_ID")
 [[ -z "$discord_recruit_role_id" ]] && missing+=("DISCORD_RECRUIT_ROLE_ID")
 [[ -z "$discord_promoted_role_ids" ]] && missing+=("DISCORD_PROMOTED_ROLE_IDS")
-
-route_mode_lc="$(printf '%s' "$discord_vote_route_mode" | tr '[:upper:]' '[:lower:]')"
-case "$route_mode_lc" in
-  ""|"mirror")
-    if [[ -z "$discord_warning_channel_id" && -z "$discord_escalation_channel_id" && -z "$discord_vote_channel_id" ]]; then
-      missing+=("At least one alert destination: DISCORD_WARNING_CHANNEL_ID or DISCORD_ESCALATION_CHANNEL_ID or DISCORD_VOTE_CHANNEL_ID")
-    fi
-    ;;
-  "vote_only"|"vote-only"|"vote")
-    [[ -z "$discord_vote_channel_id" ]] && missing+=("DISCORD_VOTE_CHANNEL_ID (required for vote_only mode)")
-    ;;
-  "day_only"|"day-only"|"day")
-    if [[ -z "$discord_warning_channel_id" && -z "$discord_escalation_channel_id" && -z "$discord_vote_channel_id" ]]; then
-      missing+=("At least one alert destination for day_only mode (day channel or vote fallback)")
-    fi
-    ;;
-  *)
-    missing+=("DISCORD_VOTE_ROUTE_MODE (valid: mirror, vote_only, day_only)")
-    ;;
-esac
+if [[ -z "$discord_warning_channel_id" && -z "$discord_escalation_channel_id" ]]; then
+  missing+=("At least one alert destination: DISCORD_WARNING_CHANNEL_ID or DISCORD_ESCALATION_CHANNEL_ID")
+fi
 
 if (( ${#missing[@]} > 0 )); then
   echo
