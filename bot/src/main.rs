@@ -42,6 +42,8 @@ const SLASH_CHECK_UNHANDLED: &str = "check-unhandled";
 const SLASH_RUN_CHECK: &str = "run-check";
 const SLASH_OPTION_MODE: &str = "mode";
 const SLASH_OPTION_DAY: &str = "day";
+const MIN_UNHANDLED_DAY: i32 = 1;
+const MAX_UNHANDLED_DAY: i32 = 365;
 
 #[derive(Clone)]
 struct MonitorConfig {
@@ -415,17 +417,17 @@ fn build_monitor_slash_commands() -> Vec<CreateCommand> {
                 .add_int_choice("Day 7", 7),
             ),
         CreateCommand::new(SLASH_CHECK_UNHANDLED)
-            .description("List unhandled recruits at Day 4+ or Day 7+")
+            .description("List unhandled recruits at/above a custom day threshold")
             .dm_permission(false)
             .add_option(
                 CreateCommandOption::new(
                     CommandOptionType::Integer,
                     SLASH_OPTION_DAY,
-                    "Threshold day to check",
+                    "Threshold day to check (1-365, default 4)",
                 )
                 .required(false)
-                .add_int_choice("Day 4", 4)
-                .add_int_choice("Day 7", 7),
+                .min_int_value(MIN_UNHANDLED_DAY as u64)
+                .max_int_value(MAX_UNHANDLED_DAY as u64),
             ),
         CreateCommand::new(SLASH_RUN_CHECK)
             .description("Run recruit full sync and alert scan immediately")
@@ -765,19 +767,31 @@ async fn handle_slash_check_unhandled(
         return respond_slash_text(ctx, command, role_hint, true).await;
     }
 
-    let threshold_days = match slash_option_integer(command, SLASH_OPTION_DAY).unwrap_or(4) {
-        4 => 4,
-        7 => 7,
-        _ => {
-            return respond_slash_text(
-                ctx,
-                command,
-                "Invalid day. Use 4 (warning) or 7 (escalation).",
-                true,
-            )
-            .await;
-        }
+    let raw_threshold_days = slash_option_integer(command, SLASH_OPTION_DAY).unwrap_or(4);
+    let Ok(threshold_days) = i32::try_from(raw_threshold_days) else {
+        return respond_slash_text(
+            ctx,
+            command,
+            format!(
+                "Invalid day. Use a value from {} to {}.",
+                MIN_UNHANDLED_DAY, MAX_UNHANDLED_DAY
+            ),
+            true,
+        )
+        .await;
     };
+    if !(MIN_UNHANDLED_DAY..=MAX_UNHANDLED_DAY).contains(&threshold_days) {
+        return respond_slash_text(
+            ctx,
+            command,
+            format!(
+                "Invalid day. Use a value from {} to {}.",
+                MIN_UNHANDLED_DAY, MAX_UNHANDLED_DAY
+            ),
+            true,
+        )
+        .await;
+    }
 
     let now = chrono::Utc::now();
     let source_guild_id = state.cfg.source_guild_id.get() as i64;
@@ -1651,21 +1665,6 @@ impl PreviewAlertKind {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum UnhandledThreshold {
-    Day4,
-    Day7,
-}
-
-impl UnhandledThreshold {
-    fn threshold_days(self) -> i32 {
-        match self {
-            Self::Day4 => 4,
-            Self::Day7 => 7,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
 enum AlertReactionAction {
     ResolvedMuted,
     Muted,
@@ -1765,31 +1764,36 @@ fn parse_preview_command(input: &str) -> Option<Result<PreviewAlertKind>> {
     Some(Ok(kind))
 }
 
-fn parse_unhandled_command(input: &str) -> Option<Result<UnhandledThreshold>> {
+fn parse_unhandled_command(input: &str) -> Option<Result<i32>> {
     let mut parts = input.split_whitespace();
     let command = parts.next()?.to_ascii_lowercase();
     if command != UNHANDLED_COMMAND_PRIMARY && command != UNHANDLED_COMMAND_ALIAS {
         return None;
     }
 
-    let threshold = match parts.next().map(|s| s.to_ascii_lowercase()) {
-        None => UnhandledThreshold::Day4,
-        Some(value) if value == "4" || value == "day4" || value == "warning" => {
-            UnhandledThreshold::Day4
-        }
-        Some(value) if value == "7" || value == "day7" || value == "escalation" => {
-            UnhandledThreshold::Day7
-        }
-        _ => {
-            return Some(Err(anyhow::anyhow!(
-                "Usage: `{UNHANDLED_COMMAND_PRIMARY} [4|7|warning|escalation]`"
-            )));
-        }
+    let threshold = match parts.next() {
+        None => 4,
+        Some(raw) => match raw.to_ascii_lowercase().as_str() {
+            "day4" | "warning" => 4,
+            "day7" | "escalation" => 7,
+            other => match other.parse::<i32>() {
+                Ok(value) if (MIN_UNHANDLED_DAY..=MAX_UNHANDLED_DAY).contains(&value) => value,
+                _ => {
+                    return Some(Err(anyhow::anyhow!(
+                        "Usage: `{UNHANDLED_COMMAND_PRIMARY} [day]` where day is {}-{} (aliases: warning=4, escalation=7)",
+                        MIN_UNHANDLED_DAY,
+                        MAX_UNHANDLED_DAY
+                    )));
+                }
+            },
+        },
     };
 
     if parts.next().is_some() {
         return Some(Err(anyhow::anyhow!(
-            "Usage: `{UNHANDLED_COMMAND_PRIMARY} [4|7|warning|escalation]`"
+            "Usage: `{UNHANDLED_COMMAND_PRIMARY} [day]` where day is {}-{}",
+            MIN_UNHANDLED_DAY,
+            MAX_UNHANDLED_DAY
         )));
     }
 
@@ -2011,7 +2015,7 @@ async fn handle_unhandled_recruits_command(
         return Ok(true);
     }
 
-    let threshold_days = threshold.threshold_days();
+    let threshold_days = threshold;
     let now = chrono::Utc::now();
     let source_guild_id = state.cfg.source_guild_id.get() as i64;
     let rows: Vec<UnhandledRecruitRow> = sqlx::query_as(

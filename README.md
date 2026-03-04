@@ -107,7 +107,7 @@ Notes:
 - Use slash commands:
 - `/notify-reminders [mode]` (`toggle`/`on`/`off`/`status`) for reminder-role signup.
 - `/preview-reminder [day]` (`4` or `7`) for a test alert preview.
-- `/check-unhandled [day]` (`4` default or `7`) for unhandled recruits.
+- `/check-unhandled [day]` (custom `1-365`, default `4`) for unhandled recruits.
 - `/run-check` to run full sync + alert scan on demand.
 - Command access for preview/check commands can be restricted via `DISCORD_COMMAND_ROLE_ID`; if unset, they are open to all users.
 - `web` and `bot` both auto-create required tables/schemas on startup.
