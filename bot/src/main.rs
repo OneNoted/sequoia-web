@@ -36,10 +36,13 @@ const UNHANDLED_COMMAND_PRIMARY: &str = "!check-unhandled";
 const UNHANDLED_COMMAND_ALIAS: &str = "!unhandled-recruits";
 const RUN_CHECK_COMMAND_PRIMARY: &str = "!run-check";
 const RUN_CHECK_COMMAND_ALIAS: &str = "!check-now";
+const RUN_CHECK_HERE_COMMAND_PRIMARY: &str = "!run-check-here";
+const RUN_CHECK_HERE_COMMAND_ALIAS: &str = "!check-here";
 const SLASH_NOTIFY_REMINDERS: &str = "notify-reminders";
 const SLASH_PREVIEW_REMINDER: &str = "preview-reminder";
 const SLASH_CHECK_UNHANDLED: &str = "check-unhandled";
 const SLASH_RUN_CHECK: &str = "run-check";
+const SLASH_RUN_CHECK_HERE: &str = "run-check-here";
 const SLASH_OPTION_MODE: &str = "mode";
 const SLASH_OPTION_DAY: &str = "day";
 const MIN_UNHANDLED_DAY: i32 = 1;
@@ -343,6 +346,18 @@ impl EventHandler for MonitorHandler {
             return;
         }
 
+        let run_check_here_handled =
+            match handle_run_check_here_command(&ctx, &self.state, &msg).await {
+                Ok(handled) => handled,
+                Err(e) => {
+                    tracing::warn!("Failed to process run check here command: {e}");
+                    false
+                }
+            };
+        if run_check_here_handled {
+            return;
+        }
+
         if let Err(e) = handle_notification_role_command(&ctx, &self.state, &msg).await {
             tracing::warn!("Failed to process notification role command: {e}");
         }
@@ -519,6 +534,9 @@ fn build_monitor_slash_commands() -> Vec<CreateCommand> {
         CreateCommand::new(SLASH_RUN_CHECK)
             .description("Run recruit full sync and alert scan immediately")
             .dm_permission(false),
+        CreateCommand::new(SLASH_RUN_CHECK_HERE)
+            .description("Run recruit check and post due alert previews in this channel")
+            .dm_permission(false),
     ]
 }
 
@@ -617,6 +635,7 @@ async fn handle_slash_command(
         SLASH_PREVIEW_REMINDER => handle_slash_preview_reminder(ctx, state, command).await,
         SLASH_CHECK_UNHANDLED => handle_slash_check_unhandled(ctx, state, command).await,
         SLASH_RUN_CHECK => handle_slash_run_check(ctx, state, command).await,
+        SLASH_RUN_CHECK_HERE => handle_slash_run_check_here(ctx, state, command).await,
         _ => Ok(()),
     }
 }
@@ -1033,6 +1052,70 @@ async fn handle_slash_run_check(
         .edit_response(
             &ctx.http,
             EditInteractionResponse::new().content("On-demand recruit check completed."),
+        )
+        .await?;
+    Ok(())
+}
+
+async fn handle_slash_run_check_here(
+    ctx: &DiscordContext,
+    state: &MonitorState,
+    command: &CommandInteraction,
+) -> Result<()> {
+    let Some(guild_id) = command.guild_id else {
+        return respond_slash_text(
+            ctx,
+            command,
+            "This command can only be used inside a server channel.",
+            true,
+        )
+        .await;
+    };
+
+    let member = guild_id.member(&ctx.http, command.user.id).await?;
+    if !member_has_command_access(&member, state.cfg.command_role_id) {
+        let role_hint = state
+            .cfg
+            .command_role_id
+            .map(|role| format!("You need <@&{}> to use this command.", role.get()))
+            .unwrap_or_else(|| {
+                "You do not have access to this command (DISCORD_COMMAND_ROLE_ID).".to_string()
+            });
+        return respond_slash_text(ctx, command, role_hint, true).await;
+    }
+
+    command.defer_ephemeral(&ctx.http).await?;
+
+    if let Err(e) = full_sync_members(&ctx.http, state).await {
+        command
+            .edit_response(
+                &ctx.http,
+                EditInteractionResponse::new().content(format!("On-demand sync failed: {e}")),
+            )
+            .await?;
+        return Ok(());
+    }
+
+    let sent_count = match run_check_here_preview(&ctx.http, state, command.channel_id).await {
+        Ok(count) => count,
+        Err(e) => {
+            command
+                .edit_response(
+                    &ctx.http,
+                    EditInteractionResponse::new()
+                        .content(format!("On-demand check preview failed: {e}")),
+                )
+                .await?;
+            return Ok(());
+        }
+    };
+
+    command
+        .edit_response(
+            &ctx.http,
+            EditInteractionResponse::new().content(format!(
+                "On-demand recruit check completed. Posted {sent_count} due alert preview(s) in this channel."
+            )),
         )
         .await?;
     Ok(())
@@ -1965,6 +2048,22 @@ fn parse_run_check_command(input: &str) -> Option<Result<()>> {
     Some(Ok(()))
 }
 
+fn parse_run_check_here_command(input: &str) -> Option<Result<()>> {
+    let mut parts = input.split_whitespace();
+    let command = parts.next()?.to_ascii_lowercase();
+    if command != RUN_CHECK_HERE_COMMAND_PRIMARY && command != RUN_CHECK_HERE_COMMAND_ALIAS {
+        return None;
+    }
+
+    if parts.next().is_some() {
+        return Some(Err(anyhow::anyhow!(
+            "Usage: `{RUN_CHECK_HERE_COMMAND_PRIMARY}`"
+        )));
+    }
+
+    Some(Ok(()))
+}
+
 fn member_has_command_access(member: &Member, required_role_id: Option<RoleId>) -> bool {
     match required_role_id {
         Some(role_id) => member.roles.contains(&role_id),
@@ -2330,7 +2429,94 @@ async fn handle_run_check_command(
 
     message
         .channel_id
-        .say(&ctx.http, "On-demand recruit check completed.")
+        .say(
+            &ctx.http,
+            "On-demand recruit check completed. Alerts were routed to configured destination channels.",
+        )
+        .await?;
+
+    Ok(true)
+}
+
+async fn handle_run_check_here_command(
+    ctx: &DiscordContext,
+    state: &MonitorState,
+    message: &Message,
+) -> Result<bool> {
+    if message.author.bot {
+        return Ok(false);
+    }
+
+    let Some(parsed) = parse_run_check_here_command(&message.content) else {
+        return Ok(false);
+    };
+    if let Err(usage_error) = parsed {
+        message
+            .channel_id
+            .say(&ctx.http, usage_error.to_string())
+            .await?;
+        return Ok(true);
+    }
+
+    let Some(guild_id) = message.guild_id else {
+        message
+            .channel_id
+            .say(
+                &ctx.http,
+                "This command can only be used inside a server channel.",
+            )
+            .await?;
+        return Ok(true);
+    };
+
+    let member = guild_id.member(&ctx.http, message.author.id).await?;
+    if !member_has_command_access(&member, state.cfg.command_role_id) {
+        let role_hint = state
+            .cfg
+            .command_role_id
+            .map(|role| format!("You need <@&{}> to use this command.", role.get()))
+            .unwrap_or_else(|| {
+                "You do not have access to this command (DISCORD_COMMAND_ROLE_ID).".to_string()
+            });
+        message.channel_id.say(&ctx.http, role_hint).await?;
+        return Ok(true);
+    }
+
+    message
+        .channel_id
+        .say(
+            &ctx.http,
+            "Running on-demand recruit check in this channel (preview mode: no DB write, no role ping)...",
+        )
+        .await?;
+
+    if let Err(e) = full_sync_members(&ctx.http, state).await {
+        message
+            .channel_id
+            .say(&ctx.http, format!("On-demand sync failed: {e}"))
+            .await?;
+        return Ok(true);
+    }
+
+    let sent_count = match run_check_here_preview(&ctx.http, state, message.channel_id).await {
+        Ok(count) => count,
+        Err(e) => {
+            message
+                .channel_id
+                .say(&ctx.http, format!("On-demand check preview failed: {e}"))
+                .await?;
+            return Ok(true);
+        }
+    };
+
+    message
+        .channel_id
+        .say(
+            &ctx.http,
+            format!(
+                "On-demand recruit check completed. Posted {sent_count} due alert preview(s) in this channel."
+            ),
+        )
         .await?;
 
     Ok(true)
@@ -2599,52 +2785,7 @@ async fn scan_and_send_alerts_inner(
     state: &MonitorState,
 ) -> Result<()> {
     let source_guild_id = state.cfg.source_guild_id.get() as i64;
-    let player_data_available: bool =
-        sqlx::query_scalar("SELECT COALESCE(to_regclass('public.player_data') IS NOT NULL, false)")
-            .fetch_one(&state.db)
-            .await
-            .unwrap_or(false);
-
-    let candidates: Vec<RecruitAlertCandidate> = if player_data_available {
-        sqlx::query_as(
-            r#"
-            SELECT t.discord_user_id, t.recruit_since
-                 , t.wynn_username
-                 , t.discord_display_name
-                 , CASE
-                       WHEN jsonb_typeof(pd.global_data->'raids'->'total') = 'number'
-                           THEN (pd.global_data->'raids'->>'total')::bigint
-                       ELSE NULL
-                   END AS raid_completions
-            FROM recruit_tracking_state t
-            LEFT JOIN player_data pd
-              ON t.wynn_username IS NOT NULL
-             AND lower(pd.username) = lower(t.wynn_username)
-            WHERE t.source_guild_id = $1
-              AND t.state = 'recruit'
-              AND t.recruit_since IS NOT NULL
-            "#,
-        )
-        .bind(source_guild_id)
-        .fetch_all(&state.db)
-        .await?
-    } else {
-        sqlx::query_as(
-            r#"
-            SELECT discord_user_id, recruit_since
-                 , wynn_username
-                 , discord_display_name
-                 , NULL::bigint AS raid_completions
-            FROM recruit_tracking_state
-            WHERE source_guild_id = $1
-              AND state = 'recruit'
-              AND recruit_since IS NOT NULL
-            "#,
-        )
-        .bind(source_guild_id)
-        .fetch_all(&state.db)
-        .await?
-    };
+    let candidates = fetch_recruit_alert_candidates(&state.db, source_guild_id).await?;
 
     let now = chrono::Utc::now();
 
@@ -2689,6 +2830,155 @@ async fn scan_and_send_alerts_inner(
     }
 
     Ok(())
+}
+
+async fn fetch_recruit_alert_candidates(
+    db: &PgPool,
+    source_guild_id: i64,
+) -> Result<Vec<RecruitAlertCandidate>> {
+    let player_data_available: bool =
+        sqlx::query_scalar("SELECT COALESCE(to_regclass('public.player_data') IS NOT NULL, false)")
+            .fetch_one(db)
+            .await
+            .unwrap_or(false);
+
+    let candidates: Vec<RecruitAlertCandidate> = if player_data_available {
+        sqlx::query_as(
+            r#"
+            SELECT t.discord_user_id, t.recruit_since
+                 , t.wynn_username
+                 , t.discord_display_name
+                 , CASE
+                       WHEN jsonb_typeof(pd.global_data->'raids'->'total') = 'number'
+                           THEN (pd.global_data->'raids'->>'total')::bigint
+                       ELSE NULL
+                   END AS raid_completions
+            FROM recruit_tracking_state t
+            LEFT JOIN player_data pd
+              ON t.wynn_username IS NOT NULL
+             AND lower(pd.username) = lower(t.wynn_username)
+            WHERE t.source_guild_id = $1
+              AND t.state = 'recruit'
+              AND t.recruit_since IS NOT NULL
+            "#,
+        )
+        .bind(source_guild_id)
+        .fetch_all(db)
+        .await?
+    } else {
+        sqlx::query_as(
+            r#"
+            SELECT discord_user_id, recruit_since
+                 , wynn_username
+                 , discord_display_name
+                 , NULL::bigint AS raid_completions
+            FROM recruit_tracking_state
+            WHERE source_guild_id = $1
+              AND state = 'recruit'
+              AND recruit_since IS NOT NULL
+            "#,
+        )
+        .bind(source_guild_id)
+        .fetch_all(db)
+        .await?
+    };
+
+    Ok(candidates)
+}
+
+async fn run_check_here_preview(
+    http: &serenity::http::Http,
+    state: &MonitorState,
+    channel_id: ChannelId,
+) -> Result<usize> {
+    let source_guild_id = state.cfg.source_guild_id.get() as i64;
+    let candidates = fetch_recruit_alert_candidates(&state.db, source_guild_id).await?;
+    let now = chrono::Utc::now();
+    let mut sent_count = 0usize;
+
+    for candidate in candidates {
+        let elapsed = now.signed_duration_since(candidate.recruit_since);
+        let plain_name = candidate
+            .wynn_username
+            .as_deref()
+            .or(candidate.discord_display_name.as_deref())
+            .map(|name| name.replace('@', "(at)"))
+            .unwrap_or_else(|| format!("discord-user-{}", candidate.discord_user_id));
+
+        if elapsed.num_hours() >= HOURS_BEFORE_WARNING {
+            let embed = build_alert_embed(
+                &plain_name,
+                candidate.recruit_since,
+                4,
+                elapsed.num_days(),
+                candidate.raid_completions,
+                candidate.discord_user_id,
+                "WARNING",
+            );
+            let sent = channel_id
+                .send_message(
+                    http,
+                    CreateMessage::new().embed(embed).allowed_mentions(
+                        CreateAllowedMentions::new()
+                            .all_users(false)
+                            .all_roles(false)
+                            .everyone(false)
+                            .replied_user(false),
+                    ),
+                )
+                .await
+                .context("failed to send WARNING preview alert")?;
+            add_vote_reactions(http, &sent).await;
+            sent_count += 1;
+        }
+
+        if elapsed.num_hours() >= HOURS_BEFORE_ESCALATION {
+            let embed = build_alert_embed(
+                &plain_name,
+                candidate.recruit_since,
+                7,
+                elapsed.num_days(),
+                candidate.raid_completions,
+                candidate.discord_user_id,
+                "ESCALATION",
+            );
+            let sent = channel_id
+                .send_message(
+                    http,
+                    CreateMessage::new().embed(embed).allowed_mentions(
+                        CreateAllowedMentions::new()
+                            .all_users(false)
+                            .all_roles(false)
+                            .everyone(false)
+                            .replied_user(false),
+                    ),
+                )
+                .await
+                .context("failed to send ESCALATION preview alert")?;
+            add_vote_reactions(http, &sent).await;
+            sent_count += 1;
+        }
+    }
+
+    Ok(sent_count)
+}
+
+async fn add_vote_reactions(http: &serenity::http::Http, message: &Message) {
+    for emoji in [
+        REACTION_VOTE_AGREE,
+        REACTION_VOTE_HOURGLASS,
+        REACTION_VOTE_DISAGREE,
+    ] {
+        if let Err(e) = message
+            .react(http, ReactionType::Unicode(emoji.to_string()))
+            .await
+        {
+            tracing::warn!(
+                "Failed to add reaction {emoji} to message {}: {e}",
+                message.id
+            );
+        }
+    }
 }
 
 async fn maybe_send_threshold_alert(
@@ -2779,21 +3069,7 @@ async fn maybe_send_threshold_alert(
             .await
             .with_context(|| format!("failed to send {label} alert"))?;
 
-        for emoji in [
-            REACTION_VOTE_AGREE,
-            REACTION_VOTE_HOURGLASS,
-            REACTION_VOTE_DISAGREE,
-        ] {
-            if let Err(e) = message
-                .react(http, ReactionType::Unicode(emoji.to_string()))
-                .await
-            {
-                tracing::warn!(
-                    "Failed to add reaction {emoji} to alert {}: {e}",
-                    message.id
-                );
-            }
-        }
+        add_vote_reactions(http, &message).await;
 
         sqlx::query(
             r#"

@@ -143,7 +143,11 @@ Notes:
   - `/notify-reminders [mode]` (`toggle`/`on`/`off`/`status`) for reminder-role signup.
   - `/preview-reminder [day]` (`4` or `7`) for a test alert preview.
   - `/check-unhandled [day]` (custom `1-365`, default `4`) for unhandled recruits.
-  - `/run-check` to run full sync + alert scan on demand.
+  - `/run-check` to run full sync + alert scan on demand (routes alerts using configured destination mode).
+  - `/run-check-here` to run full sync + check immediately and post due alert previews in the current channel (no DB write, no role ping).
+- Text command equivalents:
+  - `!run-check` / `!check-now`
+  - `!run-check-here` / `!check-here`
 - Command access for preview/check commands can be restricted via `DISCORD_COMMAND_ROLE_ID`; if unset, they are open to all users.
 - `web` and `bot` both auto-create required tables/schemas on startup.
 
