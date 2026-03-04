@@ -63,8 +63,10 @@ Manual values for all-in-one stack (`docker-compose.coolify.yml`):
 - `DISCORD_SOURCE_GUILD_ID`
 - `DISCORD_RECRUIT_ROLE_ID`
 - `DISCORD_PROMOTED_ROLE_IDS`
-- `DISCORD_WARNING_CHANNEL_ID`
-- `DISCORD_ESCALATION_CHANNEL_ID`
+- `DISCORD_WARNING_CHANNEL_ID` (optional; day 4 channel)
+- `DISCORD_ESCALATION_CHANNEL_ID` (optional; day 7 channel)
+- `DISCORD_VOTE_CHANNEL_ID` (optional; dedicated vote channel)
+- `DISCORD_VOTE_ROUTE_MODE` (optional; `mirror` default, or `vote_only`, `day_only`)
 - `DISCORD_REMINDER_NOTIFY_ROLE_ID` (optional; disable by leaving empty)
 - `DISCORD_COMMAND_ROLE_ID` (optional; role required for check/preview commands)
 - `WYNN_GUILD_NAME` (optional, default `Sequoia`)
@@ -79,7 +81,7 @@ Manual values for split stacks:
 - Web stack (`docker-compose.coolify.web.yml`): use `.env.coolify.web.example`
   - Required: `DATABASE_URL`
 - Bot stack (`docker-compose.coolify.bot.yml`): use `.env.coolify.bot.example`
-  - Required: `DISCORD_BOT_TOKEN`, `BOT_DATABASE_URL`, Discord guild/role/channel IDs
+  - Required: `DISCORD_BOT_TOKEN`, `BOT_DATABASE_URL`, recruit guild/role IDs, and at least one alert destination channel
 
 `DATABASE_URL` and `BOT_DATABASE_URL` can point to the same Postgres database.
 
@@ -108,6 +110,8 @@ export DISCORD_RECRUIT_ROLE_ID='...'
 export DISCORD_PROMOTED_ROLE_IDS='role1,role2'
 export DISCORD_WARNING_CHANNEL_ID='...'
 export DISCORD_ESCALATION_CHANNEL_ID='...'
+export DISCORD_VOTE_CHANNEL_ID='...'
+export DISCORD_VOTE_ROUTE_MODE='mirror'
 ```
 
 2. Generate local ready-to-paste env files:
@@ -130,6 +134,10 @@ Notes:
 - Compose defaults are tuned for faster startup catch-up (`DATABASE_MAX_CONNECTIONS=20`, `PLAYER_MAX_CONCURRENCY=20`, `PLAYER_SUCCESSES_PER_MINUTE=90`).
 - Docker images use `cargo-chef` planner/cook layers to cache Rust dependencies between redeploys.
 - Recruit monitor time thresholds use Wynncraft guild join timestamps matched against Discord names (nickname/global name/username token matching).
+- Alert routing:
+  - `DISCORD_VOTE_ROUTE_MODE=mirror` posts to vote channel and day channel when both are configured.
+  - `vote_only` posts only to `DISCORD_VOTE_CHANNEL_ID`.
+  - `day_only` posts to day channels, with vote channel fallback if day channel is unset.
 - Day 4 reminder alerts optionally ping `DISCORD_REMINDER_NOTIFY_ROLE_ID` when configured.
 - Slash commands:
   - `/notify-reminders [mode]` (`toggle`/`on`/`off`/`status`) for reminder-role signup.
@@ -209,6 +217,8 @@ DISCORD_RECRUIT_ROLE_ID=... \
 DISCORD_PROMOTED_ROLE_IDS=... \
 DISCORD_WARNING_CHANNEL_ID=... \
 DISCORD_ESCALATION_CHANNEL_ID=... \
+DISCORD_VOTE_CHANNEL_ID=... \
+DISCORD_VOTE_ROUTE_MODE=mirror \
 DISCORD_REMINDER_NOTIFY_ROLE_ID=... \
 DISCORD_COMMAND_ROLE_ID=... \
 WYNN_GUILD_NAME=Sequoia \
