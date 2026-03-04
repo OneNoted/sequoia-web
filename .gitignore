@@ -9,6 +9,8 @@
 .env.*
 !.env.example
 !.env.coolify.example
+!.env.coolify.web.example
+!.env.coolify.bot.example
 
 # Local tool caches
 /.trunk/
