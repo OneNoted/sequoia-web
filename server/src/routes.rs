@@ -1,13 +1,203 @@
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
+use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+use tokio::sync::RwLock;
 
 use sequoia_home_shared::{CompletionGroup, GlobalData, PlayerStats, PlayersResponse, PvpStats};
 
 use crate::state::AppState;
+
+const MC_HEADS_BASE_URL: &str = "https://mc-heads.net";
+const MC_HEADS_MIN_SIZE: u32 = 32;
+const MC_HEADS_MAX_SIZE: u32 = 600;
+const MEMBER_HEAD_CACHE_TTL: Duration = Duration::from_secs(60 * 60);
+const MEMBER_HEAD_CACHE_CONTROL: &str = "public, max-age=3600";
+
+#[derive(Clone)]
+struct HeadDecisionCacheEntry {
+    identifier: String,
+    expires_at: Instant,
+}
+
+#[derive(Clone)]
+struct HeadImageCacheEntry {
+    content_type: String,
+    body: Vec<u8>,
+    expires_at: Instant,
+}
+
+type HeadDecisionCache = RwLock<HashMap<String, HeadDecisionCacheEntry>>;
+type HeadImageCache = RwLock<HashMap<String, HeadImageCacheEntry>>;
+
+fn mc_heads_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(reqwest::Client::new)
+}
+
+fn head_decision_cache() -> &'static HeadDecisionCache {
+    static CACHE: OnceLock<HeadDecisionCache> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn head_image_cache() -> &'static HeadImageCache {
+    static CACHE: OnceLock<HeadImageCache> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn normalize_uuid(uuid: &str) -> String {
+    uuid.chars().filter(|c| *c != '-').collect()
+}
+
+fn clamp_head_size(size: u32) -> u32 {
+    size.clamp(MC_HEADS_MIN_SIZE, MC_HEADS_MAX_SIZE)
+}
+
+fn cache_key(username: &str, uuid_norm: &str) -> String {
+    format!("{}:{}", username.to_lowercase(), uuid_norm.to_lowercase())
+}
+
+fn head_url(identifier: &str, size: u32) -> String {
+    format!("{MC_HEADS_BASE_URL}/head/{identifier}/{size}")
+}
+
+fn image_cache_key(identifier: &str, size: u32) -> String {
+    format!("{}:{}", identifier.to_lowercase(), size)
+}
+
+fn parse_account_valid(response: &reqwest::Response) -> Option<bool> {
+    response
+        .headers()
+        .get("x-account-valid")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.eq_ignore_ascii_case("true"))
+}
+
+async fn head_identifier_valid(identifier: &str, size: u32) -> Option<bool> {
+    if identifier.trim().is_empty() {
+        return Some(false);
+    }
+
+    let response = mc_heads_client()
+        .head(head_url(identifier, size))
+        .send()
+        .await
+        .ok()?;
+
+    parse_account_valid(&response)
+}
+
+async fn fetch_head_image(identifier: &str, size: u32) -> Option<(Vec<u8>, String)> {
+    if identifier.trim().is_empty() {
+        return None;
+    }
+
+    let cache_key = image_cache_key(identifier, size);
+    let now = Instant::now();
+    {
+        let cache = head_image_cache().read().await;
+        if let Some(entry) = cache.get(&cache_key) {
+            if entry.expires_at > now {
+                return Some((entry.body.clone(), entry.content_type.clone()));
+            }
+        }
+    }
+
+    {
+        let mut cache = head_image_cache().write().await;
+        if let Some(entry) = cache.get(&cache_key) {
+            if entry.expires_at > now {
+                return Some((entry.body.clone(), entry.content_type.clone()));
+            }
+            cache.remove(&cache_key);
+        }
+    }
+
+    let response = mc_heads_client()
+        .get(head_url(identifier, size))
+        .send()
+        .await
+        .ok()?;
+
+    if !response.status().is_success() {
+        return None;
+    }
+
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("image/png")
+        .to_string();
+
+    let body = response.bytes().await.ok()?.to_vec();
+    {
+        let mut cache = head_image_cache().write().await;
+        cache.insert(
+            cache_key,
+            HeadImageCacheEntry {
+                content_type: content_type.clone(),
+                body: body.clone(),
+                expires_at: Instant::now() + MEMBER_HEAD_CACHE_TTL,
+            },
+        );
+    }
+    Some((body, content_type))
+}
+
+fn resolve_head_identifier(
+    username: &str,
+    uuid_norm: &str,
+    username_valid: bool,
+    uuid_valid: bool,
+) -> String {
+    if username_valid {
+        username.to_string()
+    } else if uuid_valid && !uuid_norm.is_empty() {
+        uuid_norm.to_string()
+    } else {
+        username.to_string()
+    }
+}
+
+async fn cached_head_identifier(cache_key: &str) -> Option<String> {
+    let now = Instant::now();
+
+    {
+        let cache = head_decision_cache().read().await;
+        if let Some(entry) = cache.get(cache_key) {
+            if entry.expires_at > now {
+                return Some(entry.identifier.clone());
+            }
+        }
+    }
+
+    let mut cache = head_decision_cache().write().await;
+    if let Some(entry) = cache.get(cache_key) {
+        if entry.expires_at > now {
+            return Some(entry.identifier.clone());
+        }
+        cache.remove(cache_key);
+    }
+
+    None
+}
+
+async fn remember_head_identifier(cache_key: String, identifier: String) {
+    let mut cache = head_decision_cache().write().await;
+    cache.insert(
+        cache_key,
+        HeadDecisionCacheEntry {
+            identifier,
+            expires_at: Instant::now() + MEMBER_HEAD_CACHE_TTL,
+        },
+    );
+}
 
 #[derive(sqlx::FromRow)]
 struct PlayerDataRow {
@@ -330,9 +520,58 @@ pub async fn get_scrape_status(State(state): State<AppState>) -> Result<Json<Val
     Ok(Json(status.unwrap_or_else(|| serde_json::json!({}))))
 }
 
+pub async fn get_member_head(
+    Path((username, uuid, size)): Path<(String, String, u32)>,
+) -> Result<Response, StatusCode> {
+    let size = clamp_head_size(size);
+    let uuid_norm = normalize_uuid(&uuid);
+    let cache_key = cache_key(&username, &uuid_norm);
+
+    let identifier = if let Some(cached) = cached_head_identifier(&cache_key).await {
+        cached
+    } else {
+        let username_valid = head_identifier_valid(&username, size).await.unwrap_or(false);
+        let uuid_valid = head_identifier_valid(&uuid_norm, size).await.unwrap_or(false);
+        let selected = resolve_head_identifier(&username, &uuid_norm, username_valid, uuid_valid);
+        remember_head_identifier(cache_key, selected.clone()).await;
+        selected
+    };
+
+    let alternate_identifier = if identifier.eq_ignore_ascii_case(&username) {
+        (!uuid_norm.is_empty()).then_some(uuid_norm)
+    } else {
+        Some(username.clone())
+    };
+
+    let (image_body, content_type) = if let Some(primary) = fetch_head_image(&identifier, size).await
+    {
+        primary
+    } else if let Some(alternate) = alternate_identifier {
+        fetch_head_image(&alternate, size)
+            .await
+            .ok_or(StatusCode::BAD_GATEWAY)?
+    } else {
+        return Err(StatusCode::BAD_GATEWAY);
+    };
+
+    let mut response = Response::new(axum::body::Body::from(image_body));
+    *response.status_mut() = StatusCode::OK;
+    if let Ok(content_type_header) = header::HeaderValue::from_str(&content_type) {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_TYPE, content_type_header);
+    }
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static(MEMBER_HEAD_CACHE_CONTROL),
+    );
+
+    Ok(response)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse_global_data;
+    use super::{clamp_head_size, normalize_uuid, parse_global_data, resolve_head_identifier};
 
     #[test]
     fn parse_global_data_supports_camel_and_snake_case() {
@@ -367,5 +606,42 @@ mod tests {
         assert_eq!(parsed.total_level, 0);
         assert_eq!(parsed.mobs_killed, 0);
         assert_eq!(parsed.quests, 0);
+    }
+
+    #[test]
+    fn normalize_uuid_removes_dashes() {
+        assert_eq!(
+            normalize_uuid("5651a411-6471-402c-b599-9042c4de5088"),
+            "5651a4116471402cb5999042c4de5088"
+        );
+        assert_eq!(
+            normalize_uuid("5651a4116471402cb5999042c4de5088"),
+            "5651a4116471402cb5999042c4de5088"
+        );
+    }
+
+    #[test]
+    fn resolve_head_identifier_prefers_username_when_valid() {
+        let out = resolve_head_identifier("lindafelix", "5651a4116471402cb5999042c4de5088", true, true);
+        assert_eq!(out, "lindafelix");
+    }
+
+    #[test]
+    fn resolve_head_identifier_uses_uuid_when_username_invalid() {
+        let out = resolve_head_identifier("uwuPeng", "d4be840c6e5b43a5b90093a3190be6f3", false, true);
+        assert_eq!(out, "d4be840c6e5b43a5b90093a3190be6f3");
+    }
+
+    #[test]
+    fn resolve_head_identifier_falls_back_to_username_when_both_invalid() {
+        let out = resolve_head_identifier("unknown_name", "00000000000000000000000000000000", false, false);
+        assert_eq!(out, "unknown_name");
+    }
+
+    #[test]
+    fn clamp_head_size_enforces_limits() {
+        assert_eq!(clamp_head_size(8), 32);
+        assert_eq!(clamp_head_size(64), 64);
+        assert_eq!(clamp_head_size(1024), 600);
     }
 }

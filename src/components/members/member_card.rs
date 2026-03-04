@@ -4,9 +4,10 @@ use crate::app::{OfficerResource, PlayerDataResource};
 use crate::components::ui::lazy_image::LazyImage;
 use crate::utils::format::{format_date_short, format_xp};
 
-fn head_url(uuid: &str, size: u32) -> String {
+fn head_url(username: &str, uuid: &str, size: u32) -> String {
     format!(
-        "https://mc-heads.net/head/{}/{}",
+        "/api/member-head/{}/{}/{}",
+        username,
         uuid.replace('-', ""),
         size
     )
@@ -70,7 +71,7 @@ pub fn OfficerCard(
     let uname_display = username.clone();
     let uname_for_officer = username.clone();
     let uname_for_wars = username.clone();
-    let head_url = head_url(&uuid, 64);
+    let head_url = head_url(&username, &uuid, 64);
     let alt_text = format!("{uname_display}'s head");
     let xp_str = format_xp(contributed);
     let raids_str = raids.to_string();

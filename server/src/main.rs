@@ -63,6 +63,10 @@ async fn main() {
     let api_routes = Router::new()
         .route("/players", get(routes::get_players))
         .route("/players/{username}", get(routes::get_player))
+        .route(
+            "/member-head/{username}/{uuid}/{size}",
+            get(routes::get_member_head),
+        )
         .route("/guild", get(routes::get_guild))
         .route("/scrape-status", get(routes::get_scrape_status))
         .route(
