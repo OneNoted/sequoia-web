@@ -34,6 +34,19 @@ fn wrap_position(p: f64, half: f64) -> f64 {
     v
 }
 
+fn started_on_interactive_target(target: Option<web_sys::EventTarget>) -> bool {
+    let Some(target) = target else { return false };
+    let Ok(element) = target.dyn_into::<web_sys::Element>() else {
+        return false;
+    };
+
+    element
+        .closest("a,button,input,select,textarea,label,[data-no-drag]")
+        .ok()
+        .flatten()
+        .is_some()
+}
+
 #[component]
 pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> impl IntoView {
     let container_ref = NodeRef::<leptos::html::Div>::new();
@@ -233,6 +246,9 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
                 if e.button() != 0 {
                     return;
                 }
+                if started_on_interactive_target(e.target()) {
+                    return;
+                }
                 e.prevent_default();
                 (recalc_half_width_md.as_ref())();
                 dragging_md.set(true);
@@ -284,6 +300,9 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let recalc_half_width_ts = recalc_half_width.clone();
         let touchstart =
             Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |e: web_sys::TouchEvent| {
+                if started_on_interactive_target(e.target()) {
+                    return;
+                }
                 if let Some(touch) = e.touches().get(0) {
                     (recalc_half_width_ts.as_ref())();
                     dragging_ts.set(true);

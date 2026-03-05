@@ -137,6 +137,7 @@ pub fn OfficerCard(
                     href=profile_url
                     target="_blank"
                     rel="noopener noreferrer"
+                    data-no-drag="true"
                 >
                     {uname_display}
                 </a>
