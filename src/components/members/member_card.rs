@@ -151,20 +151,20 @@ pub fn OfficerCard(
                             {stmt}
                         </p>
                     })}
-                    <div class="space-y-0.5 w-full text-left">
-                        <div class="flex justify-between text-sm">
+                    <div class="space-y-0.5 w-full text-left px-1.5">
+                        <div class="flex justify-between items-center text-xs">
                             <span class="text-text-dim">"XP"</span>
                             <span class="text-text-secondary">{xp_str}</span>
                         </div>
-                        <div class="flex justify-between text-sm">
+                        <div class="flex justify-between items-center text-xs">
                             <span class="text-text-dim">"Wars"</span>
                             <span class="text-text-secondary">{move || wars_str().unwrap_or_else(|| "—".into())}</span>
                         </div>
-                        <div class="flex justify-between text-sm">
+                        <div class="flex justify-between items-center text-xs">
                             <span class="text-text-dim">"Raids"</span>
                             <span class="text-text-secondary">{raids_str}</span>
                         </div>
-                        <div class="flex justify-between text-sm">
+                        <div class="flex justify-between items-center text-xs">
                             <span class="text-text-dim">"Joined"</span>
                             <span class="text-text-secondary">{joined_str}</span>
                         </div>
