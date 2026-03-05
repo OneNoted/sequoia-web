@@ -23,7 +23,6 @@ pub fn LazyImage(
     let state = RwSignal::new(LazyState::Pending);
     let wrapper_ref = NodeRef::<leptos::html::Div>::new();
     let src_clone = src.clone();
-    let src_for_background_preload = src.clone();
 
     // Set up IntersectionObserver to trigger loading when near viewport
     Effect::new(move |_| {
@@ -71,46 +70,6 @@ pub fn LazyImage(
         });
     });
 
-    // For continuously auto-scrolling strips, start loading shortly after first paint
-    // so cards outside the viewport are warm in cache before they scroll into view.
-    Effect::new(move |_| {
-        if !background_preload {
-            return;
-        }
-        let Some(window) = web_sys::window() else {
-            return;
-        };
-
-        let state_sig = state;
-        let hash = src_for_background_preload.bytes().fold(0u32, |acc, byte| {
-            acc.wrapping_mul(31).wrapping_add(byte as u32)
-        });
-        let delay_ms = 250 + (hash % 850) as i32;
-
-        let preload_timeout = Closure::<dyn FnMut()>::new(move || {
-            if state_sig.get_untracked() == LazyState::Pending {
-                state_sig.set(LazyState::Loading);
-            }
-        });
-
-        let timeout_id = window
-            .set_timeout_with_callback_and_timeout_and_arguments_0(
-                preload_timeout.as_ref().unchecked_ref(),
-                delay_ms,
-            )
-            .ok();
-        let preload_timeout = SendWrapper::new(preload_timeout);
-
-        on_cleanup(move || {
-            if let Some(id) = timeout_id {
-                if let Some(window) = web_sys::window() {
-                    window.clear_timeout_with_handle(id);
-                }
-            }
-            drop(preload_timeout);
-        });
-    });
-
     let initial = if fallback_initial.is_empty() {
         "?".to_string()
     } else {
@@ -136,7 +95,6 @@ pub fn LazyImage(
                         let on_load = move |_| state.set(LazyState::Loaded);
                         let on_error = move |_| state.set(LazyState::Error);
                         let opacity = if current == LazyState::Loaded { "opacity-100" } else { "opacity-0" };
-                        let loading_mode = if background_preload { "eager" } else { "lazy" };
                         view! {
                             <div class="relative">
                                 {(current == LazyState::Loading).then(|| view! {
@@ -147,7 +105,7 @@ pub fn LazyImage(
                                     alt=alt_text
                                     class=format!("{size_class} rounded-sm drop-shadow-[0_2px_8px_rgba(0,0,0,0.4)] transition-opacity duration-300 {opacity}")
                                     style="image-rendering: pixelated;"
-                                    loading=loading_mode
+                                    loading="lazy"
                                     decoding="async"
                                     on:load=on_load
                                     on:error=on_error
