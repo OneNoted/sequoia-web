@@ -71,6 +71,7 @@ pub fn OfficerCard(
     let uname_display = username.clone();
     let uname_for_officer = username.clone();
     let uname_for_wars = username.clone();
+    let profile_url = format!("https://wynncraft.com/stats/player/{username}");
     let head_url = head_url(&username, &uuid, 64);
     let alt_text = format!("{uname_display}'s head");
     let xp_str = format_xp(contributed);
@@ -131,9 +132,14 @@ pub fn OfficerCard(
                     fallback_bg=fallback_bg
                     background_preload=true
                 />
-                <span class="officer-name font-display text-sm text-text-primary tracking-wide text-center truncate block w-full mt-2">
+                <a
+                    class="officer-name font-display text-sm text-text-primary tracking-wide text-center truncate block w-full mt-2 hover:text-gold transition-colors"
+                    href=profile_url
+                    target="_blank"
+                    rel="noopener noreferrer"
+                >
                     {uname_display}
-                </span>
+                </a>
                 <span class=format!(
                     "officer-rank-badge text-xs font-display tracking-widest uppercase px-2 py-0.5 rounded inline-block mt-1 {badge_class}"
                 )>
