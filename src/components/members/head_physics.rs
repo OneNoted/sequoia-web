@@ -230,7 +230,7 @@ pub fn BranchmastersHeadPhysicsOverlay(
         let mut pointer_down_handlers =
             Vec::<Closure<dyn Fn(web_sys::PointerEvent)>>::with_capacity(heads.len());
 
-        for (idx, head) in heads.iter().enumerate() {
+        for head in heads.iter() {
             let (sx, sy) = spawn_positions
                 .get(&head.username)
                 .copied()
@@ -241,6 +241,13 @@ pub fn BranchmastersHeadPhysicsOverlay(
                     )
                 });
 
+            let Ok(node) = document.create_element("img") else {
+                continue;
+            };
+            let Ok(node) = node.dyn_into::<web_sys::HtmlElement>() else {
+                continue;
+            };
+            let body_idx = nodes_vec.len();
             let angle = random_between(0.0, std::f64::consts::TAU);
             let speed = random_between(MIN_SPEED, MAX_SPEED);
             let vx = speed * angle.cos();
@@ -254,17 +261,10 @@ pub fn BranchmastersHeadPhysicsOverlay(
                 grabbed: false,
             });
 
-            let Ok(node) = document.create_element("img") else {
-                continue;
-            };
-            let Ok(node) = node.dyn_into::<web_sys::HtmlElement>() else {
-                continue;
-            };
-
             let _ = node.set_attribute("src", &head_url(&head.username, &head.uuid));
             let _ = node.set_attribute("alt", &format!("{} physics head", head.username));
             let _ = node.set_attribute("draggable", "false");
-            let _ = node.set_attribute("data-physics-head-index", &idx.to_string());
+            let _ = node.set_attribute("data-physics-head-index", &body_idx.to_string());
             node.set_class_name("branchmaster-physics-head");
             let _ = overlay.append_child(&node);
 
@@ -276,7 +276,7 @@ pub fn BranchmastersHeadPhysicsOverlay(
                         return;
                     }
                     e.prevent_default();
-                    dragging_idx_down.set(Some(idx));
+                    dragging_idx_down.set(Some(body_idx));
                     sample_down.set((
                         e.client_x() as f64,
                         e.client_y() as f64,
