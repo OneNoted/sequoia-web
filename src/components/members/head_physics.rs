@@ -10,12 +10,15 @@ const HEAD_RADIUS: f64 = 24.0;
 const WALL_RESTITUTION: f64 = 0.92;
 const HEAD_RESTITUTION: f64 = 0.88;
 const POSITION_CORRECTION_FACTOR: f64 = 0.8;
-const MIN_SPEED: f64 = 160.0;
-const MAX_SPEED: f64 = 360.0;
 const MAX_THROW_SPEED: f64 = 1800.0;
 const MOUSE_PUSH_RADIUS: f64 = 120.0;
 const MOUSE_PUSH_STRENGTH: f64 = 680.0;
 const TRAIL_OPACITY_MAX: f64 = 0.38;
+const GATHER_DURATION_SEC: f64 = 0.58;
+const COMPRESS_DURATION_SEC: f64 = 0.22;
+const BOOM_PULSE_DURATION_SEC: f64 = 0.42;
+const BOOM_SPEED_MIN: f64 = 560.0;
+const BOOM_SPEED_MAX: f64 = 980.0;
 const TITLE_ID: &str = "branchmasters-title";
 
 #[derive(Clone)]
@@ -30,6 +33,11 @@ struct HeadBody {
     y: f64,
     vx: f64,
     vy: f64,
+    source_x: f64,
+    source_y: f64,
+    boom_vx: f64,
+    boom_vy: f64,
+    intro_seed: f64,
     radius: f64,
     grabbed: bool,
     trail_x: f64,
@@ -141,6 +149,11 @@ fn clamp_velocity(vx: &mut f64, vy: &mut f64, max_speed: f64) {
     *vy *= scale;
 }
 
+fn ease_out_cubic(t: f64) -> f64 {
+    let inv = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
+}
+
 fn resolve_head_collisions(bodies: &mut [HeadBody]) {
     for i in 0..bodies.len() {
         for j in (i + 1)..bodies.len() {
@@ -232,14 +245,37 @@ pub fn BranchmastersHeadPhysicsOverlay(
         let bounds = Rc::new(Cell::new((vw, vh)));
         let spawn_positions = gather_spawn_positions(&document, vw, vh);
         let (fallback_x, fallback_y) = fallback_center(&document, vw, vh);
+        let (center_x, center_y) = if !spawn_positions.is_empty() {
+            let mut sx = 0.0;
+            let mut sy = 0.0;
+            for (x, y) in spawn_positions.values() {
+                sx += *x;
+                sy += *y;
+            }
+            let n = spawn_positions.len() as f64;
+            (sx / n, sy / n)
+        } else {
+            (fallback_x, fallback_y)
+        };
 
         let dragging_idx = Rc::new(Cell::new(None::<usize>));
+        let launched = Rc::new(Cell::new(false));
         let last_pointer_sample = Rc::new(Cell::new((fallback_x, fallback_y, js_sys::Date::now())));
         let mut bodies_vec = Vec::<HeadBody>::with_capacity(heads.len());
         let mut nodes_vec = Vec::<web_sys::HtmlElement>::with_capacity(heads.len());
         let mut trails_vec = Vec::<web_sys::HtmlElement>::with_capacity(heads.len());
         let mut pointer_down_handlers =
             Vec::<Closure<dyn Fn(web_sys::PointerEvent)>>::with_capacity(heads.len());
+        let Ok(boom_pulse_el) = document.create_element("div") else {
+            active.set(false);
+            return;
+        };
+        let Ok(boom_pulse) = boom_pulse_el.dyn_into::<web_sys::HtmlElement>() else {
+            active.set(false);
+            return;
+        };
+        boom_pulse.set_class_name("branchmaster-physics-boom");
+        let _ = overlay.append_child(&boom_pulse);
 
         for head in heads.iter() {
             let (sx, sy) = spawn_positions
@@ -265,15 +301,28 @@ pub fn BranchmastersHeadPhysicsOverlay(
                 continue;
             };
             let body_idx = nodes_vec.len();
-            let angle = random_between(0.0, std::f64::consts::TAU);
-            let speed = random_between(MIN_SPEED, MAX_SPEED);
-            let vx = speed * angle.cos();
-            let vy = speed * angle.sin();
+            let dir_x = sx - center_x;
+            let dir_y = sy - center_y;
+            let dir_len = (dir_x * dir_x + dir_y * dir_y).sqrt();
+            let (unit_x, unit_y) = if dir_len > 1.0 {
+                (dir_x / dir_len, dir_y / dir_len)
+            } else {
+                let angle = random_between(0.0, std::f64::consts::TAU);
+                (angle.cos(), angle.sin())
+            };
+            let boom_speed = random_between(BOOM_SPEED_MIN, BOOM_SPEED_MAX);
+            let jitter_x = random_between(-90.0, 90.0);
+            let jitter_y = random_between(-90.0, 90.0);
             bodies_vec.push(HeadBody {
                 x: sx,
                 y: sy,
-                vx,
-                vy,
+                vx: 0.0,
+                vy: 0.0,
+                source_x: sx,
+                source_y: sy,
+                boom_vx: unit_x * boom_speed + jitter_x,
+                boom_vy: unit_y * boom_speed + jitter_y,
+                intro_seed: random_between(0.0, std::f64::consts::TAU),
                 radius: HEAD_RADIUS,
                 grabbed: false,
                 trail_x: sx,
@@ -321,6 +370,7 @@ pub fn BranchmastersHeadPhysicsOverlay(
 
         let bodies_move = bodies.clone();
         let dragging_idx_move = dragging_idx.clone();
+        let launched_move = launched.clone();
         let sample_move = last_pointer_sample.clone();
         let pointer_move =
             Closure::<dyn Fn(web_sys::PointerEvent)>::new(move |e: web_sys::PointerEvent| {
@@ -349,6 +399,11 @@ pub fn BranchmastersHeadPhysicsOverlay(
                         body.vy = vy;
                         body.grabbed = true;
                     }
+                    sample_move.set((x, y, now));
+                    return;
+                }
+
+                if !launched_move.get() {
                     sample_move.set((x, y, now));
                     return;
                 }
@@ -426,11 +481,15 @@ pub fn BranchmastersHeadPhysicsOverlay(
         let raf_id_loop = raf_id.clone();
         let last_ts = Rc::new(Cell::new(None::<f64>));
         let last_ts_loop = last_ts.clone();
+        let intro_start_ts = Rc::new(Cell::new(None::<f64>));
+        let intro_start_ts_loop = intro_start_ts.clone();
         let bodies_anim = bodies.clone();
         let nodes_anim = nodes.clone();
         let trails_anim = trails.clone();
         let bounds_anim = bounds.clone();
         let dragging_anim = dragging_idx.clone();
+        let launched_anim = launched.clone();
+        let boom_pulse_anim = boom_pulse.clone();
         let window_anim = window.clone();
 
         let raf_loop: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
@@ -441,12 +500,53 @@ pub fn BranchmastersHeadPhysicsOverlay(
                 None => 0.016,
             };
             last_ts_loop.set(Some(ts));
+            if intro_start_ts_loop.get().is_none() {
+                intro_start_ts_loop.set(Some(ts));
+            }
+            let intro_elapsed = intro_start_ts_loop
+                .get()
+                .map(|start| ((ts - start) / 1000.0).max(0.0))
+                .unwrap_or(0.0);
+            let boom_trigger_sec = GATHER_DURATION_SEC + COMPRESS_DURATION_SEC;
+            let just_boomed = !launched_anim.get() && intro_elapsed >= boom_trigger_sec;
+            if just_boomed {
+                let mut bodies = bodies_anim.borrow_mut();
+                for body in bodies.iter_mut() {
+                    if body.grabbed {
+                        continue;
+                    }
+                    body.vx = body.boom_vx;
+                    body.vy = body.boom_vy;
+                }
+                launched_anim.set(true);
+            }
 
             let (bound_w, bound_h) = bounds_anim.get();
             {
                 let mut bodies = bodies_anim.borrow_mut();
                 for body in bodies.iter_mut() {
                     if body.grabbed {
+                        continue;
+                    }
+
+                    if !launched_anim.get() {
+                        if intro_elapsed < GATHER_DURATION_SEC {
+                            let t = ease_out_cubic(intro_elapsed / GATHER_DURATION_SEC);
+                            body.x = body.source_x + (center_x - body.source_x) * t;
+                            body.y = body.source_y + (center_y - body.source_y) * t;
+                            body.vx = 0.0;
+                            body.vy = 0.0;
+                        } else {
+                            let t = ((intro_elapsed - GATHER_DURATION_SEC) / COMPRESS_DURATION_SEC)
+                                .clamp(0.0, 1.0);
+                            let shake = (1.0 - t) * 8.0;
+                            body.x =
+                                center_x + (intro_elapsed * 17.0 + body.intro_seed).sin() * shake;
+                            body.y = center_y
+                                + (intro_elapsed * 14.0 + body.intro_seed * 1.3).cos() * shake;
+                            body.vx = 0.0;
+                            body.vy = 0.0;
+                        }
                         continue;
                     }
 
@@ -470,14 +570,20 @@ pub fn BranchmastersHeadPhysicsOverlay(
                     }
                 }
 
-                resolve_head_collisions(&mut bodies);
+                if launched_anim.get() {
+                    resolve_head_collisions(&mut bodies);
+                }
                 let trail_follow = (dt * 14.0).clamp(0.08, 0.42);
                 let trail_alpha_lerp = (dt * 10.0).clamp(0.08, 0.35);
                 for body in bodies.iter_mut() {
                     clamp_velocity(&mut body.vx, &mut body.vy, MAX_THROW_SPEED);
                     body.trail_x += (body.x - body.trail_x) * trail_follow;
                     body.trail_y += (body.y - body.trail_y) * trail_follow;
-                    let speed = (body.vx * body.vx + body.vy * body.vy).sqrt();
+                    let speed = if launched_anim.get() {
+                        (body.vx * body.vx + body.vy * body.vy).sqrt()
+                    } else {
+                        220.0
+                    };
                     let trail_target = ((speed / MAX_THROW_SPEED) * TRAIL_OPACITY_MAX)
                         .clamp(0.04, TRAIL_OPACITY_MAX);
                     body.trail_alpha += (trail_target - body.trail_alpha) * trail_alpha_lerp;
@@ -516,6 +622,38 @@ pub fn BranchmastersHeadPhysicsOverlay(
                         let _ = node.class_list().remove_1("is-grabbed");
                     }
                 }
+            }
+            if !launched_anim.get() {
+                let t = (intro_elapsed / GATHER_DURATION_SEC).clamp(0.0, 1.0);
+                let _ = boom_pulse_anim
+                    .style()
+                    .set_property("opacity", &(t * 0.12).to_string());
+                let _ = boom_pulse_anim.style().set_property(
+                    "transform",
+                    &format!(
+                        "translate3d({:.2}px, {:.2}px, 0) scale({:.3})",
+                        center_x - 120.0,
+                        center_y - 120.0,
+                        0.5 + t * 0.45
+                    ),
+                );
+            } else {
+                let pulse_t =
+                    ((intro_elapsed - boom_trigger_sec) / BOOM_PULSE_DURATION_SEC).clamp(0.0, 1.0);
+                let pulse_opacity = (1.0 - pulse_t) * 0.62;
+                let pulse_scale = 0.95 + pulse_t * 2.25;
+                let _ = boom_pulse_anim
+                    .style()
+                    .set_property("opacity", &pulse_opacity.to_string());
+                let _ = boom_pulse_anim.style().set_property(
+                    "transform",
+                    &format!(
+                        "translate3d({:.2}px, {:.2}px, 0) scale({:.3})",
+                        center_x - 120.0,
+                        center_y - 120.0,
+                        pulse_scale
+                    ),
+                );
             }
 
             if let Some(cb) = raf_loop_clone.borrow().as_ref() {
