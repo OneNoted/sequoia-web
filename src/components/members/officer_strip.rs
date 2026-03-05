@@ -74,7 +74,6 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         // Shared state via Rc<Cell> (single-threaded JS)
         let pos = Rc::new(Cell::new(0.0f64));
         let dragging = Rc::new(Cell::new(false));
-        let hovering = Rc::new(Cell::new(false));
         let drag_start_x = Rc::new(Cell::new(0i32));
         let drag_start_y = Rc::new(Cell::new(0i32));
         let drag_start_pos = Rc::new(Cell::new(0.0f64));
@@ -142,7 +141,6 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
 
         let pos_auto = pos.clone();
         let dragging_auto = dragging.clone();
-        let hovering_auto = hovering.clone();
         let half_auto = half_width_px.clone();
         let recalc_half_width_auto = recalc_half_width.clone();
         let last_measure_ts_loop = last_measure_ts.clone();
@@ -174,7 +172,7 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
                 }
             }
 
-            if !dragging_auto.get() && !hovering_auto.get() && visible_auto.get() {
+            if !dragging_auto.get() && visible_auto.get() {
                 let half = half_auto.get();
                 if half > 0.0 {
                     let delta = speed_px_per_sec * (frame_dt_ms / 1000.0);
@@ -223,23 +221,6 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let _ =
             window.add_event_listener_with_callback("resize", on_resize.as_ref().unchecked_ref());
 
-        // Pause auto-scroll while hovered to improve readability.
-        let hovering_enter = hovering.clone();
-        let on_mouseenter =
-            Closure::<dyn Fn(web_sys::MouseEvent)>::new(move |_: web_sys::MouseEvent| {
-                hovering_enter.set(true);
-            });
-        let _ = container
-            .add_event_listener_with_callback("mouseenter", on_mouseenter.as_ref().unchecked_ref());
-
-        let hovering_leave = hovering.clone();
-        let on_mouseleave =
-            Closure::<dyn Fn(web_sys::MouseEvent)>::new(move |_: web_sys::MouseEvent| {
-                hovering_leave.set(false);
-            });
-        let _ = container
-            .add_event_listener_with_callback("mouseleave", on_mouseleave.as_ref().unchecked_ref());
-
         // --- Mouse drag ---
         let container_md = container.clone();
         let dragging_md = dragging.clone();
@@ -249,6 +230,9 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let recalc_half_width_md = recalc_half_width.clone();
         let mousedown =
             Closure::<dyn Fn(web_sys::MouseEvent)>::new(move |e: web_sys::MouseEvent| {
+                if e.button() != 0 {
+                    return;
+                }
                 e.prevent_default();
                 (recalc_half_width_md.as_ref())();
                 dragging_md.set(true);
@@ -363,8 +347,6 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let touchmove = SendWrapper::new(touchmove);
         let touchend = SendWrapper::new(touchend);
         let on_resize = SendWrapper::new(on_resize);
-        let on_mouseenter = SendWrapper::new(on_mouseenter);
-        let on_mouseleave = SendWrapper::new(on_mouseleave);
 
         on_cleanup(move || {
             if let Some(id) = raf_id.get() {
@@ -399,14 +381,6 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
                 .remove_event_listener_with_callback("touchend", touchend.as_ref().unchecked_ref());
             let _ = window
                 .remove_event_listener_with_callback("resize", on_resize.as_ref().unchecked_ref());
-            let _ = container.remove_event_listener_with_callback(
-                "mouseenter",
-                on_mouseenter.as_ref().unchecked_ref(),
-            );
-            let _ = container.remove_event_listener_with_callback(
-                "mouseleave",
-                on_mouseleave.as_ref().unchecked_ref(),
-            );
         });
     });
 

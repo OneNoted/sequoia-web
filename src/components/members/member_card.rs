@@ -129,6 +129,7 @@ pub fn OfficerCard(
                     size_class="w-12 h-12 sm:w-16 sm:h-16"
                     fallback_initial=uname_display.clone()
                     fallback_bg=fallback_bg
+                    background_preload=true
                 />
                 <span class="officer-name font-display text-sm text-text-primary tracking-wide text-center truncate block w-full mt-2">
                     {uname_display}
