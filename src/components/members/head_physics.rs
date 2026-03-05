@@ -1,0 +1,502 @@
+use leptos::prelude::*;
+use send_wrapper::SendWrapper;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
+
+const HEAD_RADIUS: f64 = 24.0;
+const WALL_RESTITUTION: f64 = 0.92;
+const HEAD_RESTITUTION: f64 = 0.88;
+const POSITION_CORRECTION_FACTOR: f64 = 0.8;
+const MIN_SPEED: f64 = 160.0;
+const MAX_SPEED: f64 = 360.0;
+const MAX_THROW_SPEED: f64 = 1800.0;
+const TITLE_ID: &str = "branchmasters-title";
+
+#[derive(Clone)]
+pub struct PhysicsHeadInput {
+    pub username: String,
+    pub uuid: String,
+}
+
+#[derive(Clone)]
+struct HeadBody {
+    x: f64,
+    y: f64,
+    vx: f64,
+    vy: f64,
+    radius: f64,
+    grabbed: bool,
+}
+
+fn head_url(username: &str, uuid: &str) -> String {
+    format!("/api/member-head/{}/{}/64", username, uuid.replace('-', ""))
+}
+
+fn viewport_size(window: &web_sys::Window) -> (f64, f64) {
+    let width = window
+        .inner_width()
+        .ok()
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1280.0)
+        .max(1.0);
+    let height = window
+        .inner_height()
+        .ok()
+        .and_then(|v| v.as_f64())
+        .unwrap_or(720.0)
+        .max(1.0);
+    (width, height)
+}
+
+fn reduced_motion_enabled(window: &web_sys::Window) -> bool {
+    window
+        .match_media("(prefers-reduced-motion: reduce)")
+        .ok()
+        .flatten()
+        .is_some_and(|m| m.matches())
+}
+
+fn random_between(min: f64, max: f64) -> f64 {
+    min + (max - min) * js_sys::Math::random()
+}
+
+fn fallback_center(document: &web_sys::Document, vw: f64, vh: f64) -> (f64, f64) {
+    if let Some(title) = document.get_element_by_id(TITLE_ID) {
+        let rect = title.get_bounding_client_rect();
+        return (
+            rect.x() + rect.width() * 0.5,
+            rect.y() + rect.height() * 0.5,
+        );
+    }
+    (vw * 0.5, vh * 0.5)
+}
+
+fn gather_spawn_positions(
+    document: &web_sys::Document,
+    vw: f64,
+    vh: f64,
+) -> HashMap<String, (f64, f64)> {
+    let viewport_center_x = vw * 0.5;
+    let viewport_center_y = vh * 0.5;
+    let mut best_by_name: HashMap<String, (f64, f64, f64)> = HashMap::new();
+
+    let Ok(nodes) =
+        document.query_selector_all("[data-officer-head='true'][data-officer-username]")
+    else {
+        return HashMap::new();
+    };
+
+    for idx in 0..nodes.length() {
+        let Some(node) = nodes.item(idx) else {
+            continue;
+        };
+        let Ok(element) = node.dyn_into::<web_sys::Element>() else {
+            continue;
+        };
+        let Some(username) = element.get_attribute("data-officer-username") else {
+            continue;
+        };
+
+        let rect = element.get_bounding_client_rect();
+        let x = rect.x() + rect.width() * 0.5;
+        let y = rect.y() + rect.height() * 0.5;
+        let dx = x - viewport_center_x;
+        let dy = y - viewport_center_y;
+        let d2 = dx * dx + dy * dy;
+
+        match best_by_name.get(&username) {
+            Some((best_d2, _, _)) if d2 >= *best_d2 => {}
+            _ => {
+                best_by_name.insert(username, (d2, x, y));
+            }
+        }
+    }
+
+    best_by_name
+        .into_iter()
+        .map(|(k, (_, x, y))| (k, (x, y)))
+        .collect()
+}
+
+fn clamp_velocity(vx: &mut f64, vy: &mut f64, max_speed: f64) {
+    let speed_sq = *vx * *vx + *vy * *vy;
+    if speed_sq <= max_speed * max_speed {
+        return;
+    }
+    let speed = speed_sq.sqrt();
+    if speed <= 0.0001 {
+        return;
+    }
+    let scale = max_speed / speed;
+    *vx *= scale;
+    *vy *= scale;
+}
+
+fn resolve_head_collisions(bodies: &mut [HeadBody]) {
+    for i in 0..bodies.len() {
+        for j in (i + 1)..bodies.len() {
+            let (left, right) = bodies.split_at_mut(j);
+            let a = &mut left[i];
+            let b = &mut right[0];
+
+            let dx = b.x - a.x;
+            let dy = b.y - a.y;
+            let min_dist = a.radius + b.radius;
+            let dist_sq = dx * dx + dy * dy;
+            if dist_sq >= min_dist * min_dist {
+                continue;
+            }
+
+            let (nx, ny, dist) = if dist_sq > 0.000001 {
+                let dist = dist_sq.sqrt();
+                (dx / dist, dy / dist, dist)
+            } else {
+                (1.0, 0.0, 0.0)
+            };
+
+            let overlap = (min_dist - dist).max(0.0);
+            let correction = overlap * 0.5 * POSITION_CORRECTION_FACTOR;
+            a.x -= nx * correction;
+            a.y -= ny * correction;
+            b.x += nx * correction;
+            b.y += ny * correction;
+
+            let rvx = b.vx - a.vx;
+            let rvy = b.vy - a.vy;
+            let vel_along_normal = rvx * nx + rvy * ny;
+            if vel_along_normal >= 0.0 {
+                continue;
+            }
+
+            let impulse_mag = -(1.0 + HEAD_RESTITUTION) * vel_along_normal * 0.5;
+            let impulse_x = impulse_mag * nx;
+            let impulse_y = impulse_mag * ny;
+            a.vx -= impulse_x;
+            a.vy -= impulse_y;
+            b.vx += impulse_x;
+            b.vy += impulse_y;
+        }
+    }
+}
+
+#[component]
+pub fn BranchmastersHeadPhysicsOverlay(
+    heads: Vec<PhysicsHeadInput>,
+    active: RwSignal<bool>,
+) -> impl IntoView {
+    let overlay_ref = NodeRef::<leptos::html::Div>::new();
+    let heads = Rc::new(heads);
+
+    Effect::new(move |_| {
+        let Some(overlay_el) = overlay_ref.get() else {
+            return;
+        };
+        let overlay: web_sys::HtmlElement = (*overlay_el).clone().into();
+
+        if !active.get() {
+            let _ = overlay.class_list().remove_1("is-active");
+            overlay.set_inner_html("");
+            return;
+        }
+
+        let Some(window) = web_sys::window() else {
+            active.set(false);
+            return;
+        };
+        if reduced_motion_enabled(&window) {
+            active.set(false);
+            return;
+        }
+        let Some(document) = window.document() else {
+            active.set(false);
+            return;
+        };
+
+        let _ = overlay.class_list().add_1("is-active");
+        overlay.set_inner_html("");
+
+        let (vw, vh) = viewport_size(&window);
+        let bounds = Rc::new(Cell::new((vw, vh)));
+        let spawn_positions = gather_spawn_positions(&document, vw, vh);
+        let (fallback_x, fallback_y) = fallback_center(&document, vw, vh);
+
+        let dragging_idx = Rc::new(Cell::new(None::<usize>));
+        let last_pointer_sample = Rc::new(Cell::new((fallback_x, fallback_y, js_sys::Date::now())));
+        let mut bodies_vec = Vec::<HeadBody>::with_capacity(heads.len());
+        let mut nodes_vec = Vec::<web_sys::HtmlElement>::with_capacity(heads.len());
+        let mut pointer_down_handlers =
+            Vec::<Closure<dyn Fn(web_sys::PointerEvent)>>::with_capacity(heads.len());
+
+        for (idx, head) in heads.iter().enumerate() {
+            let (sx, sy) = spawn_positions
+                .get(&head.username)
+                .copied()
+                .unwrap_or_else(|| {
+                    (
+                        fallback_x + random_between(-24.0, 24.0),
+                        fallback_y + random_between(-24.0, 24.0),
+                    )
+                });
+
+            let angle = random_between(0.0, std::f64::consts::TAU);
+            let speed = random_between(MIN_SPEED, MAX_SPEED);
+            let vx = speed * angle.cos();
+            let vy = speed * angle.sin();
+            bodies_vec.push(HeadBody {
+                x: sx,
+                y: sy,
+                vx,
+                vy,
+                radius: HEAD_RADIUS,
+                grabbed: false,
+            });
+
+            let Ok(node) = document.create_element("img") else {
+                continue;
+            };
+            let Ok(node) = node.dyn_into::<web_sys::HtmlElement>() else {
+                continue;
+            };
+
+            let _ = node.set_attribute("src", &head_url(&head.username, &head.uuid));
+            let _ = node.set_attribute("alt", &format!("{} physics head", head.username));
+            let _ = node.set_attribute("draggable", "false");
+            let _ = node.set_attribute("data-physics-head-index", &idx.to_string());
+            node.set_class_name("branchmaster-physics-head");
+            let _ = overlay.append_child(&node);
+
+            let dragging_idx_down = dragging_idx.clone();
+            let sample_down = last_pointer_sample.clone();
+            let pointer_down =
+                Closure::<dyn Fn(web_sys::PointerEvent)>::new(move |e: web_sys::PointerEvent| {
+                    if e.pointer_type() != "mouse" || e.button() != 0 {
+                        return;
+                    }
+                    e.prevent_default();
+                    dragging_idx_down.set(Some(idx));
+                    sample_down.set((
+                        e.client_x() as f64,
+                        e.client_y() as f64,
+                        js_sys::Date::now(),
+                    ));
+                });
+            let _ = node.add_event_listener_with_callback(
+                "pointerdown",
+                pointer_down.as_ref().unchecked_ref(),
+            );
+
+            pointer_down_handlers.push(pointer_down);
+            nodes_vec.push(node);
+        }
+
+        let bodies = Rc::new(RefCell::new(bodies_vec));
+        let nodes = Rc::new(nodes_vec);
+
+        let bodies_move = bodies.clone();
+        let dragging_idx_move = dragging_idx.clone();
+        let sample_move = last_pointer_sample.clone();
+        let pointer_move =
+            Closure::<dyn Fn(web_sys::PointerEvent)>::new(move |e: web_sys::PointerEvent| {
+                let Some(idx) = dragging_idx_move.get() else {
+                    return;
+                };
+                if e.pointer_type() != "mouse" {
+                    return;
+                }
+                let x = e.client_x() as f64;
+                let y = e.client_y() as f64;
+                let now = js_sys::Date::now();
+                let (prev_x, prev_y, prev_t) = sample_move.get();
+                let dt = ((now - prev_t) / 1000.0).clamp(0.001, 0.1);
+                let mut vx = (x - prev_x) / dt;
+                let mut vy = (y - prev_y) / dt;
+                clamp_velocity(&mut vx, &mut vy, MAX_THROW_SPEED);
+
+                if let Some(body) = bodies_move.borrow_mut().get_mut(idx) {
+                    body.x = x;
+                    body.y = y;
+                    body.vx = vx;
+                    body.vy = vy;
+                    body.grabbed = true;
+                }
+                sample_move.set((x, y, now));
+            });
+        let _ = window
+            .add_event_listener_with_callback("pointermove", pointer_move.as_ref().unchecked_ref());
+
+        let bodies_up = bodies.clone();
+        let dragging_idx_up = dragging_idx.clone();
+        let pointer_up =
+            Closure::<dyn Fn(web_sys::PointerEvent)>::new(move |_e: web_sys::PointerEvent| {
+                if let Some(idx) = dragging_idx_up.get() {
+                    if let Some(body) = bodies_up.borrow_mut().get_mut(idx) {
+                        body.grabbed = false;
+                        clamp_velocity(&mut body.vx, &mut body.vy, MAX_THROW_SPEED);
+                    }
+                }
+                dragging_idx_up.set(None);
+            });
+        let _ = window
+            .add_event_listener_with_callback("pointerup", pointer_up.as_ref().unchecked_ref());
+
+        let bodies_cancel = bodies.clone();
+        let dragging_idx_cancel = dragging_idx.clone();
+        let pointer_cancel =
+            Closure::<dyn Fn(web_sys::PointerEvent)>::new(move |_e: web_sys::PointerEvent| {
+                if let Some(idx) = dragging_idx_cancel.get() {
+                    if let Some(body) = bodies_cancel.borrow_mut().get_mut(idx) {
+                        body.grabbed = false;
+                    }
+                }
+                dragging_idx_cancel.set(None);
+            });
+        let _ = window.add_event_listener_with_callback(
+            "pointercancel",
+            pointer_cancel.as_ref().unchecked_ref(),
+        );
+
+        let bounds_resize = bounds.clone();
+        let window_resize = window.clone();
+        let on_resize = Closure::<dyn Fn()>::new(move || {
+            bounds_resize.set(viewport_size(&window_resize));
+        });
+        let _ =
+            window.add_event_listener_with_callback("resize", on_resize.as_ref().unchecked_ref());
+
+        let raf_id = Rc::new(Cell::new(None::<i32>));
+        let raf_id_loop = raf_id.clone();
+        let last_ts = Rc::new(Cell::new(None::<f64>));
+        let last_ts_loop = last_ts.clone();
+        let bodies_anim = bodies.clone();
+        let nodes_anim = nodes.clone();
+        let bounds_anim = bounds.clone();
+        let dragging_anim = dragging_idx.clone();
+        let window_anim = window.clone();
+
+        let raf_loop: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
+        let raf_loop_clone = raf_loop.clone();
+        *raf_loop.borrow_mut() = Some(Closure::<dyn FnMut(f64)>::new(move |ts: f64| {
+            let dt = match last_ts_loop.get() {
+                Some(prev) => ((ts - prev) / 1000.0).clamp(0.0, 0.033),
+                None => 0.016,
+            };
+            last_ts_loop.set(Some(ts));
+
+            let (bound_w, bound_h) = bounds_anim.get();
+            {
+                let mut bodies = bodies_anim.borrow_mut();
+                for body in bodies.iter_mut() {
+                    if body.grabbed {
+                        continue;
+                    }
+
+                    body.x += body.vx * dt;
+                    body.y += body.vy * dt;
+
+                    if body.x - body.radius < 0.0 {
+                        body.x = body.radius;
+                        body.vx = body.vx.abs() * WALL_RESTITUTION;
+                    } else if body.x + body.radius > bound_w {
+                        body.x = (bound_w - body.radius).max(body.radius);
+                        body.vx = -body.vx.abs() * WALL_RESTITUTION;
+                    }
+
+                    if body.y - body.radius < 0.0 {
+                        body.y = body.radius;
+                        body.vy = body.vy.abs() * WALL_RESTITUTION;
+                    } else if body.y + body.radius > bound_h {
+                        body.y = (bound_h - body.radius).max(body.radius);
+                        body.vy = -body.vy.abs() * WALL_RESTITUTION;
+                    }
+                }
+
+                resolve_head_collisions(&mut bodies);
+                for body in bodies.iter_mut() {
+                    clamp_velocity(&mut body.vx, &mut body.vy, MAX_THROW_SPEED);
+                }
+
+                for (idx, node) in nodes_anim.iter().enumerate() {
+                    let Some(body) = bodies.get(idx) else {
+                        continue;
+                    };
+                    let left = body.x - body.radius;
+                    let top = body.y - body.radius;
+                    let _ = node.style().set_property(
+                        "transform",
+                        &format!("translate3d({left:.2}px, {top:.2}px, 0)"),
+                    );
+
+                    if Some(idx) == dragging_anim.get() {
+                        let _ = node.class_list().add_1("is-grabbed");
+                    } else {
+                        let _ = node.class_list().remove_1("is-grabbed");
+                    }
+                }
+            }
+
+            if let Some(cb) = raf_loop_clone.borrow().as_ref() {
+                if let Ok(id) = window_anim.request_animation_frame(cb.as_ref().unchecked_ref()) {
+                    raf_id_loop.set(Some(id));
+                }
+            }
+        }));
+
+        if let Some(cb) = raf_loop.borrow().as_ref() {
+            if let Ok(id) = window.request_animation_frame(cb.as_ref().unchecked_ref()) {
+                raf_id.set(Some(id));
+            }
+        }
+
+        let window = SendWrapper::new(window);
+        let overlay = SendWrapper::new(overlay);
+        let nodes_cleanup = SendWrapper::new(nodes);
+        let pointer_down_handlers = SendWrapper::new(pointer_down_handlers);
+        let pointer_move = SendWrapper::new(pointer_move);
+        let pointer_up = SendWrapper::new(pointer_up);
+        let pointer_cancel = SendWrapper::new(pointer_cancel);
+        let on_resize = SendWrapper::new(on_resize);
+        let raf_id = SendWrapper::new(raf_id);
+        let raf_loop = SendWrapper::new(raf_loop);
+
+        on_cleanup(move || {
+            if let Some(id) = raf_id.get() {
+                let _ = window.cancel_animation_frame(id);
+            }
+            raf_loop.borrow_mut().take();
+
+            let _ = window.remove_event_listener_with_callback(
+                "pointermove",
+                pointer_move.as_ref().unchecked_ref(),
+            );
+            let _ = window.remove_event_listener_with_callback(
+                "pointerup",
+                pointer_up.as_ref().unchecked_ref(),
+            );
+            let _ = window.remove_event_listener_with_callback(
+                "pointercancel",
+                pointer_cancel.as_ref().unchecked_ref(),
+            );
+            let _ = window
+                .remove_event_listener_with_callback("resize", on_resize.as_ref().unchecked_ref());
+
+            for (idx, handler) in pointer_down_handlers.iter().enumerate() {
+                if let Some(node) = nodes_cleanup.get(idx) {
+                    let _ = node.remove_event_listener_with_callback(
+                        "pointerdown",
+                        handler.as_ref().unchecked_ref(),
+                    );
+                }
+            }
+
+            let _ = overlay.class_list().remove_1("is-active");
+            overlay.set_inner_html("");
+        });
+    });
+
+    view! {
+        <div node_ref=overlay_ref class="branchmaster-physics-overlay" aria-hidden="true" />
+    }
+}
