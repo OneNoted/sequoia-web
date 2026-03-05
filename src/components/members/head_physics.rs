@@ -187,18 +187,10 @@ pub fn BranchmastersHeadPhysicsOverlay(
     heads: Vec<PhysicsHeadInput>,
     active: RwSignal<bool>,
 ) -> impl IntoView {
-    let overlay_ref = NodeRef::<leptos::html::Div>::new();
     let heads = Rc::new(heads);
 
     Effect::new(move |_| {
-        let Some(overlay_el) = overlay_ref.get() else {
-            return;
-        };
-        let overlay: web_sys::HtmlElement = (*overlay_el).clone().into();
-
         if !active.get() {
-            let _ = overlay.class_list().remove_1("is-active");
-            overlay.set_inner_html("");
             return;
         }
 
@@ -214,9 +206,21 @@ pub fn BranchmastersHeadPhysicsOverlay(
             active.set(false);
             return;
         };
+        let Some(body) = document.body() else {
+            active.set(false);
+            return;
+        };
+        let Ok(overlay_el) = document.create_element("div") else {
+            active.set(false);
+            return;
+        };
+        let Ok(overlay) = overlay_el.dyn_into::<web_sys::HtmlElement>() else {
+            active.set(false);
+            return;
+        };
 
-        let _ = overlay.class_list().add_1("is-active");
-        overlay.set_inner_html("");
+        overlay.set_class_name("branchmaster-physics-overlay is-active");
+        let _ = body.append_child(&overlay);
 
         let (vw, vh) = viewport_size(&window);
         let bounds = Rc::new(Cell::new((vw, vh)));
@@ -491,12 +495,9 @@ pub fn BranchmastersHeadPhysicsOverlay(
                 }
             }
 
-            let _ = overlay.class_list().remove_1("is-active");
-            overlay.set_inner_html("");
+            overlay.remove();
         });
     });
 
-    view! {
-        <div node_ref=overlay_ref class="branchmaster-physics-overlay" aria-hidden="true" />
-    }
+    view! { <></> }
 }
