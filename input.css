@@ -831,6 +831,25 @@
   cursor: grabbing;
 }
 
+.branchmaster-physics-trail {
+  position: absolute;
+  width: 48px;
+  height: 48px;
+  pointer-events: none;
+  border-radius: 9999px;
+  opacity: 0;
+  will-change: transform, opacity;
+  filter: blur(2px);
+  mix-blend-mode: screen;
+  background: radial-gradient(
+    circle at 38% 38%,
+    rgba(92, 232, 228, 0.24) 0%,
+    rgba(92, 232, 228, 0.14) 42%,
+    rgba(92, 232, 228, 0.04) 62%,
+    rgba(92, 232, 228, 0) 76%
+  );
+}
+
 /* ═══════════════════════════════════════════════════════════════════
    FILMSTRIP — horizontal scrolling gallery
    ═══════════════════════════════════════════════════════════════════ */

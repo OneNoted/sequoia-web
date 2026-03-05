@@ -13,6 +13,9 @@ const POSITION_CORRECTION_FACTOR: f64 = 0.8;
 const MIN_SPEED: f64 = 160.0;
 const MAX_SPEED: f64 = 360.0;
 const MAX_THROW_SPEED: f64 = 1800.0;
+const MOUSE_PUSH_RADIUS: f64 = 120.0;
+const MOUSE_PUSH_STRENGTH: f64 = 680.0;
+const TRAIL_OPACITY_MAX: f64 = 0.38;
 const TITLE_ID: &str = "branchmasters-title";
 
 #[derive(Clone)]
@@ -29,6 +32,9 @@ struct HeadBody {
     vy: f64,
     radius: f64,
     grabbed: bool,
+    trail_x: f64,
+    trail_y: f64,
+    trail_alpha: f64,
 }
 
 fn head_url(username: &str, uuid: &str) -> String {
@@ -231,6 +237,7 @@ pub fn BranchmastersHeadPhysicsOverlay(
         let last_pointer_sample = Rc::new(Cell::new((fallback_x, fallback_y, js_sys::Date::now())));
         let mut bodies_vec = Vec::<HeadBody>::with_capacity(heads.len());
         let mut nodes_vec = Vec::<web_sys::HtmlElement>::with_capacity(heads.len());
+        let mut trails_vec = Vec::<web_sys::HtmlElement>::with_capacity(heads.len());
         let mut pointer_down_handlers =
             Vec::<Closure<dyn Fn(web_sys::PointerEvent)>>::with_capacity(heads.len());
 
@@ -245,6 +252,12 @@ pub fn BranchmastersHeadPhysicsOverlay(
                     )
                 });
 
+            let Ok(trail) = document.create_element("div") else {
+                continue;
+            };
+            let Ok(trail) = trail.dyn_into::<web_sys::HtmlElement>() else {
+                continue;
+            };
             let Ok(node) = document.create_element("img") else {
                 continue;
             };
@@ -263,13 +276,18 @@ pub fn BranchmastersHeadPhysicsOverlay(
                 vy,
                 radius: HEAD_RADIUS,
                 grabbed: false,
+                trail_x: sx,
+                trail_y: sy,
+                trail_alpha: 0.0,
             });
 
+            trail.set_class_name("branchmaster-physics-trail");
             let _ = node.set_attribute("src", &head_url(&head.username, &head.uuid));
             let _ = node.set_attribute("alt", &format!("{} physics head", head.username));
             let _ = node.set_attribute("draggable", "false");
             let _ = node.set_attribute("data-physics-head-index", &body_idx.to_string());
             node.set_class_name("branchmaster-physics-head");
+            let _ = overlay.append_child(&trail);
             let _ = overlay.append_child(&node);
 
             let dragging_idx_down = dragging_idx.clone();
@@ -293,20 +311,19 @@ pub fn BranchmastersHeadPhysicsOverlay(
             );
 
             pointer_down_handlers.push(pointer_down);
+            trails_vec.push(trail);
             nodes_vec.push(node);
         }
 
         let bodies = Rc::new(RefCell::new(bodies_vec));
         let nodes = Rc::new(nodes_vec);
+        let trails = Rc::new(trails_vec);
 
         let bodies_move = bodies.clone();
         let dragging_idx_move = dragging_idx.clone();
         let sample_move = last_pointer_sample.clone();
         let pointer_move =
             Closure::<dyn Fn(web_sys::PointerEvent)>::new(move |e: web_sys::PointerEvent| {
-                let Some(idx) = dragging_idx_move.get() else {
-                    return;
-                };
                 if e.pointer_type() != "mouse" {
                     return;
                 }
@@ -317,14 +334,49 @@ pub fn BranchmastersHeadPhysicsOverlay(
                 let dt = ((now - prev_t) / 1000.0).clamp(0.001, 0.1);
                 let mut vx = (x - prev_x) / dt;
                 let mut vy = (y - prev_y) / dt;
-                clamp_velocity(&mut vx, &mut vy, MAX_THROW_SPEED);
+                let cursor_delta_x = x - prev_x;
+                let cursor_delta_y = y - prev_y;
+                let cursor_dist =
+                    (cursor_delta_x * cursor_delta_x + cursor_delta_y * cursor_delta_y).sqrt();
+                let cursor_speed = cursor_dist / dt;
 
-                if let Some(body) = bodies_move.borrow_mut().get_mut(idx) {
-                    body.x = x;
-                    body.y = y;
-                    body.vx = vx;
-                    body.vy = vy;
-                    body.grabbed = true;
+                if let Some(idx) = dragging_idx_move.get() {
+                    clamp_velocity(&mut vx, &mut vy, MAX_THROW_SPEED);
+                    if let Some(body) = bodies_move.borrow_mut().get_mut(idx) {
+                        body.x = x;
+                        body.y = y;
+                        body.vx = vx;
+                        body.vy = vy;
+                        body.grabbed = true;
+                    }
+                    sample_move.set((x, y, now));
+                    return;
+                }
+
+                if cursor_dist > 0.1 {
+                    let tangent_x = cursor_delta_x / cursor_dist;
+                    let tangent_y = cursor_delta_y / cursor_dist;
+                    let impulse_base = (cursor_speed * 0.14).min(MOUSE_PUSH_STRENGTH);
+                    let mut bodies = bodies_move.borrow_mut();
+                    for body in bodies.iter_mut() {
+                        if body.grabbed {
+                            continue;
+                        }
+                        let dx = body.x - x;
+                        let dy = body.y - y;
+                        let dist_sq = dx * dx + dy * dy;
+                        if dist_sq > MOUSE_PUSH_RADIUS * MOUSE_PUSH_RADIUS {
+                            continue;
+                        }
+                        let dist = dist_sq.sqrt().max(1.0);
+                        let proximity = 1.0 - (dist / MOUSE_PUSH_RADIUS);
+                        let away_x = dx / dist;
+                        let away_y = dy / dist;
+                        let push = impulse_base * proximity;
+                        body.vx += away_x * push * 0.75 + tangent_x * push * 0.45;
+                        body.vy += away_y * push * 0.75 + tangent_y * push * 0.45;
+                        clamp_velocity(&mut body.vx, &mut body.vy, MAX_THROW_SPEED);
+                    }
                 }
                 sample_move.set((x, y, now));
             });
@@ -376,6 +428,7 @@ pub fn BranchmastersHeadPhysicsOverlay(
         let last_ts_loop = last_ts.clone();
         let bodies_anim = bodies.clone();
         let nodes_anim = nodes.clone();
+        let trails_anim = trails.clone();
         let bounds_anim = bounds.clone();
         let dragging_anim = dragging_idx.clone();
         let window_anim = window.clone();
@@ -418,14 +471,38 @@ pub fn BranchmastersHeadPhysicsOverlay(
                 }
 
                 resolve_head_collisions(&mut bodies);
+                let trail_follow = (dt * 14.0).clamp(0.08, 0.42);
+                let trail_alpha_lerp = (dt * 10.0).clamp(0.08, 0.35);
                 for body in bodies.iter_mut() {
                     clamp_velocity(&mut body.vx, &mut body.vy, MAX_THROW_SPEED);
+                    body.trail_x += (body.x - body.trail_x) * trail_follow;
+                    body.trail_y += (body.y - body.trail_y) * trail_follow;
+                    let speed = (body.vx * body.vx + body.vy * body.vy).sqrt();
+                    let trail_target = ((speed / MAX_THROW_SPEED) * TRAIL_OPACITY_MAX)
+                        .clamp(0.04, TRAIL_OPACITY_MAX);
+                    body.trail_alpha += (trail_target - body.trail_alpha) * trail_alpha_lerp;
                 }
 
                 for (idx, node) in nodes_anim.iter().enumerate() {
                     let Some(body) = bodies.get(idx) else {
                         continue;
                     };
+                    if let Some(trail) = trails_anim.get(idx) {
+                        let speed = (body.vx * body.vx + body.vy * body.vy).sqrt();
+                        let speed_norm = (speed / MAX_THROW_SPEED).clamp(0.0, 1.0);
+                        let trail_scale = 0.7 + speed_norm * 0.55;
+                        let trail_left = body.trail_x - body.radius;
+                        let trail_top = body.trail_y - body.radius;
+                        let _ = trail.style().set_property(
+                            "transform",
+                            &format!(
+                                "translate3d({trail_left:.2}px, {trail_top:.2}px, 0) scale({trail_scale:.3})"
+                            ),
+                        );
+                        let _ = trail
+                            .style()
+                            .set_property("opacity", &format!("{:.3}", body.trail_alpha));
+                    }
                     let left = body.x - body.radius;
                     let top = body.y - body.radius;
                     let _ = node.style().set_property(
