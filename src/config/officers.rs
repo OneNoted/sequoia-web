@@ -8,6 +8,16 @@ pub struct OfficerConfig {
     pub officers: HashMap<String, OfficerEntry>,
 }
 
+impl OfficerConfig {
+    pub fn get_officer(&self, username: &str) -> Option<&OfficerEntry> {
+        self.officers.get(username).or_else(|| {
+            self.officers
+                .iter()
+                .find_map(|(key, entry)| key.eq_ignore_ascii_case(username).then_some(entry))
+        })
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OfficerEntry {
     pub display_name: String,

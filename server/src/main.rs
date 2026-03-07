@@ -5,6 +5,11 @@ mod state;
 
 use axum::routing::get;
 use axum::{Json, Router};
+use axum::{
+    body::Body,
+    http::{HeaderValue, StatusCode, header},
+    response::Response,
+};
 use sqlx::postgres::PgPoolOptions;
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
@@ -82,6 +87,7 @@ async fn main() {
         );
 
     let index_path = format!("{}/index.html", &config.client_dist_dir);
+    let officers_toml_path = format!("{}/officers.toml", &config.client_dist_dir);
     let spa_fallback = ServeDir::new(&config.client_dist_dir).fallback(ServeFile::new(&index_path));
 
     let cors = if let Some(frontend_url) = &config.frontend_url {
@@ -102,6 +108,29 @@ async fn main() {
 
     let app = Router::new()
         .nest("/api", api_routes)
+        .route(
+            "/",
+            get({
+                let index_path = index_path.clone();
+                move || serve_static_text_file(index_path.clone(), "text/html; charset=utf-8")
+            }),
+        )
+        .route(
+            "/index.html",
+            get({
+                let index_path = index_path.clone();
+                move || serve_static_text_file(index_path.clone(), "text/html; charset=utf-8")
+            }),
+        )
+        .route(
+            "/officers.toml",
+            get({
+                let officers_toml_path = officers_toml_path.clone();
+                move || {
+                    serve_static_text_file(officers_toml_path.clone(), "text/x-toml; charset=utf-8")
+                }
+            }),
+        )
         .fallback_service(spa_fallback)
         .layer(CompressionLayer::new())
         .layer(cors)
@@ -123,4 +152,23 @@ async fn health_check(db: sqlx::PgPool) -> axum::response::Result<Json<serde_jso
         .map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
 
     Ok(Json(serde_json::json!({ "status": "ok" })))
+}
+
+async fn serve_static_text_file(
+    path: String,
+    content_type: &'static str,
+) -> Result<Response, StatusCode> {
+    let body = tokio::fs::read(path)
+        .await
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+
+    let mut response = Response::new(Body::from(body));
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, max-age=0, must-revalidate"),
+    );
+    Ok(response)
 }

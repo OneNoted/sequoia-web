@@ -91,7 +91,7 @@ pub fn OfficerCard(
             officers.get().and_then(|res| {
                 res.as_ref()
                     .ok()
-                    .and_then(|cfg| cfg.officers.get(&uname).and_then(|o| o.title.clone()))
+                    .and_then(|cfg| cfg.get_officer(&uname).and_then(|o| o.title.clone()))
             })
         }
     };
@@ -102,7 +102,7 @@ pub fn OfficerCard(
             officers.get().and_then(|res| {
                 res.as_ref()
                     .ok()
-                    .and_then(|cfg| cfg.officers.get(&uname).and_then(|o| o.statement.clone()))
+                    .and_then(|cfg| cfg.get_officer(&uname).and_then(|o| o.statement.clone()))
             })
         }
     };
@@ -115,8 +115,7 @@ pub fn OfficerCard(
                 .get()
                 .and_then(|res| {
                     res.as_ref().ok().and_then(|cfg| {
-                        cfg.officers
-                            .get(&uname)
+                        cfg.get_officer(&uname)
                             .and_then(|o| o.joined_display_override.clone())
                     })
                 })
