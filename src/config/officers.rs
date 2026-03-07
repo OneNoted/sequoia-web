@@ -16,6 +16,8 @@ pub struct OfficerEntry {
     #[serde(default)]
     pub statement: Option<String>,
     #[serde(default)]
+    pub joined_display_override: Option<String>,
+    #[serde(default)]
     pub highlight: bool,
     #[serde(default)]
     pub art: Option<String>,

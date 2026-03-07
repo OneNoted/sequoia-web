@@ -34,6 +34,39 @@ fn wrap_position(p: f64, half: f64) -> f64 {
     v
 }
 
+fn started_on_interactive_target(target: Option<web_sys::EventTarget>) -> bool {
+    let Some(target) = target else { return false };
+    let Ok(element) = target.dyn_into::<web_sys::Element>() else {
+        return false;
+    };
+
+    element
+        .closest("a,button,input,select,textarea,label,[data-no-drag]")
+        .ok()
+        .flatten()
+        .is_some()
+}
+
+fn closest_officer_card(target: Option<web_sys::EventTarget>) -> Option<web_sys::Element> {
+    let target = target?;
+    let element = target.dyn_into::<web_sys::Element>().ok()?;
+    element.closest("[data-officer-card='true']").ok().flatten()
+}
+
+fn set_locked_hover_card(
+    locked_card: &Rc<RefCell<Option<web_sys::Element>>>,
+    next_card: Option<web_sys::Element>,
+) {
+    if let Some(prev) = locked_card.borrow_mut().take() {
+        let _ = prev.class_list().remove_1("drag-hover-lock");
+    }
+
+    if let Some(card) = next_card {
+        let _ = card.class_list().add_1("drag-hover-lock");
+        *locked_card.borrow_mut() = Some(card);
+    }
+}
+
 #[component]
 pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> impl IntoView {
     let container_ref = NodeRef::<leptos::html::Div>::new();
@@ -74,6 +107,7 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         // Shared state via Rc<Cell> (single-threaded JS)
         let pos = Rc::new(Cell::new(0.0f64));
         let dragging = Rc::new(Cell::new(false));
+        let locked_hover_card = Rc::new(RefCell::new(None::<web_sys::Element>));
         let drag_start_x = Rc::new(Cell::new(0i32));
         let drag_start_y = Rc::new(Cell::new(0i32));
         let drag_start_pos = Rc::new(Cell::new(0.0f64));
@@ -104,7 +138,7 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
             last_applied_for_apply.set(snapped);
             let _ = track_apply.style().set_property(
                 "transform",
-                &format!("translateX({snapped:.3}px)", snapped = -snapped),
+                &format!("translate3d({snapped:.3}px, 0, 0)", snapped = -snapped),
             );
         };
 
@@ -227,10 +261,14 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let dx_md = drag_start_x.clone();
         let dp_md = drag_start_pos.clone();
         let pos_md = pos.clone();
+        let locked_hover_card_md = locked_hover_card.clone();
         let recalc_half_width_md = recalc_half_width.clone();
         let mousedown =
             Closure::<dyn Fn(web_sys::MouseEvent)>::new(move |e: web_sys::MouseEvent| {
                 if e.button() != 0 {
+                    return;
+                }
+                if started_on_interactive_target(e.target()) {
                     return;
                 }
                 e.prevent_default();
@@ -238,6 +276,7 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
                 dragging_md.set(true);
                 dx_md.set(e.client_x());
                 dp_md.set(pos_md.get());
+                set_locked_hover_card(&locked_hover_card_md, closest_officer_card(e.target()));
                 let _ = container_md.class_list().add_1("is-dragging");
             });
         let _ = container
@@ -265,11 +304,13 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
 
         let container_mu = container.clone();
         let dragging_mu = dragging.clone();
+        let locked_hover_card_mu = locked_hover_card.clone();
         let mouseup = Closure::<dyn Fn(web_sys::MouseEvent)>::new(move |_: web_sys::MouseEvent| {
             if dragging_mu.get() {
                 dragging_mu.set(false);
                 let _ = container_mu.class_list().remove_1("is-dragging");
             }
+            set_locked_hover_card(&locked_hover_card_mu, None);
         });
         let _ =
             window.add_event_listener_with_callback("mouseup", mouseup.as_ref().unchecked_ref());
@@ -281,15 +322,20 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let dy_ts = drag_start_y.clone();
         let dp_ts = drag_start_pos.clone();
         let pos_ts = pos.clone();
+        let locked_hover_card_ts = locked_hover_card.clone();
         let recalc_half_width_ts = recalc_half_width.clone();
         let touchstart =
             Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |e: web_sys::TouchEvent| {
+                if started_on_interactive_target(e.target()) {
+                    return;
+                }
                 if let Some(touch) = e.touches().get(0) {
                     (recalc_half_width_ts.as_ref())();
                     dragging_ts.set(true);
                     dx_ts.set(touch.client_x());
                     dy_ts.set(touch.client_y());
                     dp_ts.set(pos_ts.get());
+                    set_locked_hover_card(&locked_hover_card_ts, closest_officer_card(e.target()));
                     let _ = container_ts.class_list().add_1("is-dragging");
                 }
             });
@@ -326,10 +372,12 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
 
         let container_te = container.clone();
         let dragging_te = dragging.clone();
+        let locked_hover_card_te = locked_hover_card.clone();
         let touchend =
             Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |_: web_sys::TouchEvent| {
                 dragging_te.set(false);
                 let _ = container_te.class_list().remove_1("is-dragging");
+                set_locked_hover_card(&locked_hover_card_te, None);
             });
         let _ =
             window.add_event_listener_with_callback("touchend", touchend.as_ref().unchecked_ref());
@@ -340,6 +388,7 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let observer = SendWrapper::new(observer);
         let io_cb = SendWrapper::new(io_cb);
         let container = SendWrapper::new(container);
+        let locked_hover_card = SendWrapper::new(locked_hover_card);
         let mousedown = SendWrapper::new(mousedown);
         let mousemove = SendWrapper::new(mousemove);
         let mouseup = SendWrapper::new(mouseup);
@@ -358,6 +407,7 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
                 obs.disconnect();
             }
             drop(io_cb);
+            set_locked_hover_card(&locked_hover_card, None);
 
             let _ = container.remove_event_listener_with_callback(
                 "mousedown",

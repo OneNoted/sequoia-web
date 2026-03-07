@@ -74,9 +74,11 @@ pub fn OfficerCard(
     let profile_url = format!("https://wynncraft.com/stats/player/{username}");
     let head_url = head_url(&username, &uuid, 64);
     let alt_text = format!("{uname_display}'s head");
+    let uname_attr_card = username.clone();
+    let uname_attr_head = username.clone();
     let xp_str = format_xp(contributed);
     let raids_str = raids.to_string();
-    let joined_str = format_date_short(&joined);
+    let joined_fallback = format_date_short(&joined);
 
     let rank_class = rank_color_class(rank);
     let badge_class = rank_badge_color(rank);
@@ -105,6 +107,23 @@ pub fn OfficerCard(
         }
     };
 
+    let joined_str = {
+        let uname = uname_for_officer.clone();
+        let joined_fallback = joined_fallback.clone();
+        move || {
+            officers
+                .get()
+                .and_then(|res| {
+                    res.as_ref().ok().and_then(|cfg| {
+                        cfg.officers
+                            .get(&uname)
+                            .and_then(|o| o.joined_display_override.clone())
+                    })
+                })
+                .unwrap_or_else(|| joined_fallback.clone())
+        }
+    };
+
     let wars_str = move || {
         player_data.get().and_then(|res| {
             res.as_ref().ok().and_then(|data| {
@@ -118,25 +137,28 @@ pub fn OfficerCard(
     view! {
         <div class=format!(
             "officer-card flex flex-col items-center p-4 rounded-lg bg-surface border border-border-subtle border-l-2 {border_left} w-[160px] sm:w-[200px] flex-shrink-0 {rank_class}"
-        )>
+        ) data-officer-card="true" data-officer-username=uname_attr_card>
             {online.then(|| view! {
                 <div class="absolute top-2 right-2 w-2.5 h-2.5 rounded-full bg-emerald status-pulse z-20" title="Online" />
             })}
 
             <div class="officer-identity">
-                <LazyImage
-                    src=head_url
-                    alt=alt_text
-                    size_class="w-12 h-12 sm:w-16 sm:h-16"
-                    fallback_initial=uname_display.clone()
-                    fallback_bg=fallback_bg
-                    background_preload=true
-                />
+                <div data-officer-head="true" data-officer-username=uname_attr_head>
+                    <LazyImage
+                        src=head_url
+                        alt=alt_text
+                        size_class="w-12 h-12 sm:w-16 sm:h-16"
+                        fallback_initial=uname_display.clone()
+                        fallback_bg=fallback_bg
+                        background_preload=true
+                    />
+                </div>
                 <a
                     class="officer-name font-display text-sm text-text-primary tracking-wide text-center truncate block w-full mt-2 hover:text-gold transition-colors"
                     href=profile_url
                     target="_blank"
                     rel="noopener noreferrer"
+                    data-no-drag="true"
                 >
                     {uname_display}
                 </a>
@@ -172,7 +194,7 @@ pub fn OfficerCard(
                         </div>
                         <div class="flex justify-between items-center text-xs">
                             <span class="text-text-dim">"Joined"</span>
-                            <span class="text-text-secondary">{joined_str}</span>
+                            <span class="text-text-secondary">{move || joined_str()}</span>
                         </div>
                     </div>
                 </div>
