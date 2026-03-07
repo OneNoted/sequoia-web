@@ -6,3 +6,7 @@ display_name = "Amber"
 title = "Guild Owner"
 statement = "Sequoia stands as a home for adventurers who value community above all."
 highlight = true
+
+[officers.RaidKeeper]
+display_name = "RaidKeeper"
+joined_display_override = "24 Mar 2023 20:28"

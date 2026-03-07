@@ -78,7 +78,7 @@ pub fn OfficerCard(
     let uname_attr_head = username.clone();
     let xp_str = format_xp(contributed);
     let raids_str = raids.to_string();
-    let joined_str = format_date_short(&joined);
+    let joined_fallback = format_date_short(&joined);
 
     let rank_class = rank_color_class(rank);
     let badge_class = rank_badge_color(rank);
@@ -104,6 +104,23 @@ pub fn OfficerCard(
                     .ok()
                     .and_then(|cfg| cfg.officers.get(&uname).and_then(|o| o.statement.clone()))
             })
+        }
+    };
+
+    let joined_str = {
+        let uname = uname_for_officer.clone();
+        let joined_fallback = joined_fallback.clone();
+        move || {
+            officers
+                .get()
+                .and_then(|res| {
+                    res.as_ref().ok().and_then(|cfg| {
+                        cfg.officers
+                            .get(&uname)
+                            .and_then(|o| o.joined_display_override.clone())
+                    })
+                })
+                .unwrap_or_else(|| joined_fallback.clone())
         }
     };
 
@@ -177,7 +194,7 @@ pub fn OfficerCard(
                         </div>
                         <div class="flex justify-between items-center text-xs">
                             <span class="text-text-dim">"Joined"</span>
-                            <span class="text-text-secondary">{joined_str}</span>
+                            <span class="text-text-secondary">{move || joined_str()}</span>
                         </div>
                     </div>
                 </div>
