@@ -14,11 +14,22 @@ const MAX_THROW_SPEED: f64 = 1800.0;
 const MOUSE_PUSH_RADIUS: f64 = 120.0;
 const MOUSE_PUSH_STRENGTH: f64 = 680.0;
 const TRAIL_OPACITY_MAX: f64 = 0.38;
+const TRAIL_LENGTH_MAX: f64 = 2.35;
 const GATHER_DURATION_SEC: f64 = 0.58;
 const COMPRESS_DURATION_SEC: f64 = 0.22;
 const BOOM_PULSE_DURATION_SEC: f64 = 0.42;
 const BOOM_SPEED_MIN: f64 = 560.0;
 const BOOM_SPEED_MAX: f64 = 980.0;
+const CONFETTI_COUNT: usize = 40;
+const CONFETTI_GRAVITY: f64 = 980.0;
+const CONFETTI_RESTITUTION: f64 = 0.42;
+const CONFETTI_DRAG: f64 = 0.985;
+const CONFETTI_LIFETIME_MIN: f64 = 1.7;
+const CONFETTI_LIFETIME_MAX: f64 = 2.8;
+const CONFETTI_SPEED_MIN: f64 = 260.0;
+const CONFETTI_SPEED_MAX: f64 = 760.0;
+const CONFETTI_SPIN_MIN: f64 = 4.5;
+const CONFETTI_SPIN_MAX: f64 = 14.5;
 const TITLE_ID: &str = "branchmasters-title";
 
 #[derive(Clone)]
@@ -43,6 +54,20 @@ struct HeadBody {
     trail_x: f64,
     trail_y: f64,
     trail_alpha: f64,
+}
+
+#[derive(Clone)]
+struct ConfettiParticle {
+    x: f64,
+    y: f64,
+    vx: f64,
+    vy: f64,
+    rotation: f64,
+    spin: f64,
+    size: f64,
+    life: f64,
+    max_life: f64,
+    active: bool,
 }
 
 fn head_url(username: &str, uuid: &str) -> String {
@@ -75,6 +100,14 @@ fn reduced_motion_enabled(window: &web_sys::Window) -> bool {
 
 fn random_between(min: f64, max: f64) -> f64 {
     min + (max - min) * js_sys::Math::random()
+}
+
+fn random_sign() -> f64 {
+    if js_sys::Math::random() < 0.5 {
+        -1.0
+    } else {
+        1.0
+    }
 }
 
 fn fallback_center(document: &web_sys::Document, vw: f64, vh: f64) -> (f64, f64) {
@@ -264,6 +297,8 @@ pub fn BranchmastersHeadPhysicsOverlay(
         let mut bodies_vec = Vec::<HeadBody>::with_capacity(heads.len());
         let mut nodes_vec = Vec::<web_sys::HtmlElement>::with_capacity(heads.len());
         let mut trails_vec = Vec::<web_sys::HtmlElement>::with_capacity(heads.len());
+        let mut confetti_vec = Vec::<ConfettiParticle>::with_capacity(CONFETTI_COUNT);
+        let mut confetti_nodes_vec = Vec::<web_sys::HtmlElement>::with_capacity(CONFETTI_COUNT);
         let mut pointer_down_handlers =
             Vec::<Closure<dyn Fn(web_sys::PointerEvent)>>::with_capacity(heads.len());
         let Ok(boom_pulse_el) = document.create_element("div") else {
@@ -331,6 +366,10 @@ pub fn BranchmastersHeadPhysicsOverlay(
             });
 
             trail.set_class_name("branchmaster-physics-trail");
+            let _ = trail.style().set_property(
+                "--trail-hue",
+                &format!("{:.0}", random_between(34.0, 196.0)),
+            );
             let _ = node.set_attribute("src", &head_url(&head.username, &head.uuid));
             let _ = node.set_attribute("alt", &format!("{} physics head", head.username));
             let _ = node.set_attribute("draggable", "false");
@@ -364,9 +403,47 @@ pub fn BranchmastersHeadPhysicsOverlay(
             nodes_vec.push(node);
         }
 
+        for idx in 0..CONFETTI_COUNT {
+            let Ok(confetti_el) = document.create_element("div") else {
+                continue;
+            };
+            let Ok(confetti_node) = confetti_el.dyn_into::<web_sys::HtmlElement>() else {
+                continue;
+            };
+            confetti_node.set_class_name("branchmaster-physics-confetti");
+            let hue = match idx % 6 {
+                0 => 46.0,
+                1 => 190.0,
+                2 => 270.0,
+                3 => 18.0,
+                4 => 140.0,
+                _ => 334.0,
+            };
+            let _ = confetti_node
+                .style()
+                .set_property("--confetti-hue", &format!("{hue:.0}"));
+            let _ = confetti_node.style().set_property("opacity", "0");
+            let _ = overlay.append_child(&confetti_node);
+            confetti_nodes_vec.push(confetti_node);
+            confetti_vec.push(ConfettiParticle {
+                x: center_x,
+                y: center_y,
+                vx: 0.0,
+                vy: 0.0,
+                rotation: 0.0,
+                spin: 0.0,
+                size: 10.0,
+                life: 0.0,
+                max_life: 1.0,
+                active: false,
+            });
+        }
+
         let bodies = Rc::new(RefCell::new(bodies_vec));
         let nodes = Rc::new(nodes_vec);
         let trails = Rc::new(trails_vec);
+        let confetti = Rc::new(RefCell::new(confetti_vec));
+        let confetti_nodes = Rc::new(confetti_nodes_vec);
 
         let bodies_move = bodies.clone();
         let dragging_idx_move = dragging_idx.clone();
@@ -486,6 +563,8 @@ pub fn BranchmastersHeadPhysicsOverlay(
         let bodies_anim = bodies.clone();
         let nodes_anim = nodes.clone();
         let trails_anim = trails.clone();
+        let confetti_anim = confetti.clone();
+        let confetti_nodes_anim = confetti_nodes.clone();
         let bounds_anim = bounds.clone();
         let dragging_anim = dragging_idx.clone();
         let launched_anim = launched.clone();
@@ -517,6 +596,23 @@ pub fn BranchmastersHeadPhysicsOverlay(
                     }
                     body.vx = body.boom_vx;
                     body.vy = body.boom_vy;
+                }
+                let mut confetti = confetti_anim.borrow_mut();
+                for particle in confetti.iter_mut() {
+                    let angle = random_between(0.0, std::f64::consts::TAU);
+                    let speed = random_between(CONFETTI_SPEED_MIN, CONFETTI_SPEED_MAX);
+                    let max_life = random_between(CONFETTI_LIFETIME_MIN, CONFETTI_LIFETIME_MAX);
+                    particle.x = center_x + random_between(-18.0, 18.0);
+                    particle.y = center_y + random_between(-18.0, 18.0);
+                    particle.vx = angle.cos() * speed + random_between(-120.0, 120.0);
+                    particle.vy = angle.sin() * speed - random_between(120.0, 420.0);
+                    particle.rotation = random_between(0.0, std::f64::consts::TAU);
+                    particle.spin =
+                        random_between(CONFETTI_SPIN_MIN, CONFETTI_SPIN_MAX) * random_sign();
+                    particle.size = random_between(8.0, 18.0);
+                    particle.life = max_life;
+                    particle.max_life = max_life;
+                    particle.active = true;
                 }
                 launched_anim.set(true);
             }
@@ -596,13 +692,18 @@ pub fn BranchmastersHeadPhysicsOverlay(
                     if let Some(trail) = trails_anim.get(idx) {
                         let speed = (body.vx * body.vx + body.vy * body.vy).sqrt();
                         let speed_norm = (speed / MAX_THROW_SPEED).clamp(0.0, 1.0);
-                        let trail_scale = 0.7 + speed_norm * 0.55;
-                        let trail_left = body.trail_x - body.radius;
-                        let trail_top = body.trail_y - body.radius;
+                        let angle = body.vy.atan2(body.vx);
+                        let trail_scale_x = 0.72 + speed_norm * TRAIL_LENGTH_MAX;
+                        let trail_scale_y = 0.72 + speed_norm * 0.42;
+                        let trail_backtrack = 8.0 + speed_norm * 24.0;
+                        let trail_center_x = body.trail_x - angle.cos() * trail_backtrack;
+                        let trail_center_y = body.trail_y - angle.sin() * trail_backtrack;
+                        let trail_left = trail_center_x - body.radius;
+                        let trail_top = trail_center_y - body.radius;
                         let _ = trail.style().set_property(
                             "transform",
                             &format!(
-                                "translate3d({trail_left:.2}px, {trail_top:.2}px, 0) scale({trail_scale:.3})"
+                                "translate3d({trail_left:.2}px, {trail_top:.2}px, 0) rotate({angle:.4}rad) scale({trail_scale_x:.3}, {trail_scale_y:.3})"
                             ),
                         );
                         let _ = trail
@@ -621,6 +722,79 @@ pub fn BranchmastersHeadPhysicsOverlay(
                     } else {
                         let _ = node.class_list().remove_1("is-grabbed");
                     }
+                }
+            }
+            {
+                let mut confetti = confetti_anim.borrow_mut();
+                for (idx, node) in confetti_nodes_anim.iter().enumerate() {
+                    let Some(particle) = confetti.get_mut(idx) else {
+                        continue;
+                    };
+                    if !particle.active {
+                        let _ = node.style().set_property("opacity", "0");
+                        continue;
+                    }
+
+                    particle.life = (particle.life - dt).max(0.0);
+                    if particle.life <= 0.0 {
+                        particle.active = false;
+                        let _ = node.style().set_property("opacity", "0");
+                        continue;
+                    }
+
+                    particle.vy += CONFETTI_GRAVITY * dt;
+                    particle.vx *= CONFETTI_DRAG;
+                    particle.vy *= 0.998;
+                    particle.x += particle.vx * dt;
+                    particle.y += particle.vy * dt;
+                    particle.rotation += particle.spin * dt;
+
+                    if particle.x < 0.0 {
+                        particle.x = 0.0;
+                        particle.vx = particle.vx.abs() * CONFETTI_RESTITUTION;
+                    } else if particle.x + particle.size > bound_w {
+                        particle.x = (bound_w - particle.size).max(0.0);
+                        particle.vx = -particle.vx.abs() * CONFETTI_RESTITUTION;
+                    }
+
+                    if particle.y < 0.0 {
+                        particle.y = 0.0;
+                        particle.vy = particle.vy.abs() * CONFETTI_RESTITUTION;
+                    } else if particle.y + particle.size > bound_h {
+                        particle.y = (bound_h - particle.size).max(0.0);
+                        particle.vy = -particle.vy.abs() * CONFETTI_RESTITUTION;
+                        particle.vx *= 0.92;
+                    }
+
+                    let life_ratio = if particle.max_life > 0.0 {
+                        particle.life / particle.max_life
+                    } else {
+                        0.0
+                    };
+                    let fade = if life_ratio > 0.82 {
+                        (1.0 - life_ratio) / 0.18
+                    } else if life_ratio < 0.28 {
+                        life_ratio / 0.28
+                    } else {
+                        1.0
+                    }
+                    .clamp(0.0, 1.0);
+                    let scale_y = 0.85 + ((particle.vy.abs() / 720.0).clamp(0.0, 1.0) * 0.9);
+                    let _ = node.style().set_property(
+                        "transform",
+                        &format!(
+                            "translate3d({:.2}px, {:.2}px, 0) rotate({:.4}rad) scale({:.3}, {:.3})",
+                            particle.x, particle.y, particle.rotation, 1.0, scale_y
+                        ),
+                    );
+                    let _ = node
+                        .style()
+                        .set_property("width", &format!("{:.1}px", particle.size));
+                    let _ = node.style().set_property(
+                        "height",
+                        &format!("{:.1}px", (particle.size * 1.6).max(8.0)),
+                    );
+                    let _ = node.style().set_property("opacity", &format!("{fade:.3}"));
                 }
             }
             if !launched_anim.get() {

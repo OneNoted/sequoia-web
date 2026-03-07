@@ -87,7 +87,6 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         // Shared state via Rc<Cell> (single-threaded JS)
         let pos = Rc::new(Cell::new(0.0f64));
         let dragging = Rc::new(Cell::new(false));
-        let drag_needs_apply = Rc::new(Cell::new(false));
         let drag_start_x = Rc::new(Cell::new(0i32));
         let drag_start_y = Rc::new(Cell::new(0i32));
         let drag_start_pos = Rc::new(Cell::new(0.0f64));
@@ -155,7 +154,6 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
 
         let pos_auto = pos.clone();
         let dragging_auto = dragging.clone();
-        let drag_needs_apply_auto = drag_needs_apply.clone();
         let half_auto = half_width_px.clone();
         let recalc_half_width_auto = recalc_half_width.clone();
         let last_measure_ts_loop = last_measure_ts.clone();
@@ -192,13 +190,6 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
                 if half > 0.0 {
                     let delta = speed_px_per_sec * (frame_dt_ms / 1000.0);
                     let p = wrap_position(pos_auto.get() + delta, half);
-                    pos_auto.set(p);
-                    apply_auto(p);
-                }
-            } else if dragging_auto.get() && drag_needs_apply_auto.replace(false) {
-                let half = half_auto.get();
-                if half > 0.0 {
-                    let p = wrap_position(pos_auto.get(), half);
                     pos_auto.set(p);
                     apply_auto(p);
                 }
@@ -271,9 +262,9 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let dragging_mm = dragging.clone();
         let dx_mm = drag_start_x.clone();
         let dp_mm = drag_start_pos.clone();
-        let drag_needs_apply_mm = drag_needs_apply.clone();
         let pos_mm = pos.clone();
         let half_mm = half_width_px.clone();
+        let apply_mm = apply.clone();
         let mousemove =
             Closure::<dyn Fn(web_sys::MouseEvent)>::new(move |e: web_sys::MouseEvent| {
                 if !dragging_mm.get() {
@@ -283,7 +274,7 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
                 let half = half_mm.get();
                 let p = wrap_position(dp_mm.get() - delta as f64, half);
                 pos_mm.set(p);
-                drag_needs_apply_mm.set(true);
+                apply_mm(p);
             });
         let _ = window
             .add_event_listener_with_callback("mousemove", mousemove.as_ref().unchecked_ref());
@@ -328,9 +319,9 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
         let dx_tm = drag_start_x.clone();
         let dy_tm = drag_start_y.clone();
         let dp_tm = drag_start_pos.clone();
-        let drag_needs_apply_tm = drag_needs_apply.clone();
         let pos_tm = pos.clone();
         let half_tm = half_width_px.clone();
+        let apply_tm = apply.clone();
         let touchmove =
             Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |e: web_sys::TouchEvent| {
                 if !dragging_tm.get() {
@@ -346,7 +337,7 @@ pub fn OfficerStrip(officers: Vec<OfficerData>, direction: ScrollDirection) -> i
                     let half = half_tm.get();
                     let p = wrap_position(dp_tm.get() - delta_x as f64, half);
                     pos_tm.set(p);
-                    drag_needs_apply_tm.set(true);
+                    apply_tm(p);
                 }
             });
         let _ = container
