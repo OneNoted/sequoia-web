@@ -800,6 +800,39 @@
   box-shadow: none;
 }
 
+.officer-parade.is-dragging .officer-card.drag-hover-lock .officer-identity {
+  transform: scale(0.65);
+  margin-bottom: -2.75rem;
+}
+
+.officer-parade.is-dragging .officer-card.drag-hover-lock .officer-name {
+  transform: scale(1.24);
+}
+
+.officer-parade.is-dragging .officer-card.drag-hover-lock .officer-rank-badge {
+  transform: scale(1.16);
+}
+
+.officer-parade.is-dragging .officer-card.drag-hover-lock .officer-stats {
+  grid-template-rows: 1fr;
+}
+
+.officer-parade.is-dragging .officer-card.drag-hover-lock .officer-stats-inner {
+  opacity: 1;
+}
+
+.officer-parade.is-dragging .officer-card.drag-hover-lock.rank-owner {
+  box-shadow: 0 8px 32px rgba(0,0,0,0.3), 0 0 20px rgba(245,197,66,0.15);
+}
+
+.officer-parade.is-dragging .officer-card.drag-hover-lock.rank-chief {
+  box-shadow: 0 8px 32px rgba(0,0,0,0.3), 0 0 20px rgba(168,85,247,0.15);
+}
+
+.officer-parade.is-dragging .officer-card.drag-hover-lock.rank-strategist {
+  box-shadow: 0 8px 32px rgba(0,0,0,0.3), 0 0 20px rgba(92,232,228,0.15);
+}
+
 /* Rank-specific hover glows */
 .officer-card:hover.rank-owner {
   box-shadow: 0 8px 32px rgba(0,0,0,0.3), 0 0 20px rgba(245,197,66,0.15);
