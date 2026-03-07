@@ -689,6 +689,8 @@
   display: flex;
   width: max-content;
   gap: 1.25rem;
+  will-change: transform;
+  backface-visibility: hidden;
 }
 
 /* Officer card — fixed height, contained */
@@ -699,6 +701,7 @@
   height: 176px;
   overflow: hidden;
   transition: box-shadow var(--dur) var(--ease);
+  contain: layout paint;
 }
 
 /* ── Identity block — head + name + badge scale down as one ── */
@@ -754,6 +757,47 @@
 }
 .officer-card:hover .officer-stats-inner {
   opacity: 1;
+}
+
+/*
+  While dragging, cards move under a fixed cursor and would otherwise retrigger
+  hover transitions every frame. Freezing hover-only affordances here keeps the
+  resting visuals identical while removing a large repaint hotspot.
+*/
+.officer-parade.is-dragging .officer-card {
+  transition: none;
+}
+
+.officer-parade.is-dragging .officer-identity,
+.officer-parade.is-dragging .officer-name,
+.officer-parade.is-dragging .officer-rank-badge,
+.officer-parade.is-dragging .officer-stats,
+.officer-parade.is-dragging .officer-stats-inner {
+  transition: none;
+}
+
+.officer-parade.is-dragging .officer-card:hover .officer-identity {
+  transform: none;
+  margin-bottom: 0;
+}
+
+.officer-parade.is-dragging .officer-card:hover .officer-name,
+.officer-parade.is-dragging .officer-card:hover .officer-rank-badge {
+  transform: none;
+}
+
+.officer-parade.is-dragging .officer-card:hover .officer-stats {
+  grid-template-rows: 0fr;
+}
+
+.officer-parade.is-dragging .officer-card:hover .officer-stats-inner {
+  opacity: 0;
+}
+
+.officer-parade.is-dragging .officer-card:hover.rank-owner,
+.officer-parade.is-dragging .officer-card:hover.rank-chief,
+.officer-parade.is-dragging .officer-card:hover.rank-strategist {
+  box-shadow: none;
 }
 
 /* Rank-specific hover glows */
