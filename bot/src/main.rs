@@ -36,13 +36,17 @@ const RUN_CHECK_COMMAND_PRIMARY: &str = "!run-check";
 const RUN_CHECK_COMMAND_ALIAS: &str = "!check-now";
 const RUN_CHECK_HERE_COMMAND_PRIMARY: &str = "!run-check-here";
 const RUN_CHECK_HERE_COMMAND_ALIAS: &str = "!check-here";
+const TEST_REVIEW_THREAD_COMMAND_PRIMARY: &str = "!test-review-thread";
+const TEST_REVIEW_THREAD_COMMAND_ALIAS: &str = "!test-thread";
 const SLASH_NOTIFY_REMINDERS: &str = "notify-reminders";
 const SLASH_PREVIEW_REMINDER: &str = "preview-reminder";
 const SLASH_CHECK_UNHANDLED: &str = "check-unhandled";
 const SLASH_RUN_CHECK: &str = "run-check";
 const SLASH_RUN_CHECK_HERE: &str = "run-check-here";
+const SLASH_TEST_REVIEW_THREAD: &str = "test-review-thread";
 const SLASH_OPTION_MODE: &str = "mode";
 const SLASH_OPTION_DAY: &str = "day";
+const SLASH_OPTION_TARGET: &str = "target";
 const MIN_UNHANDLED_DAY: i32 = 1;
 const MAX_UNHANDLED_DAY: i32 = 365;
 
@@ -309,6 +313,18 @@ impl EventHandler for MonitorHandler {
             return;
         }
 
+        let test_review_thread_handled =
+            match handle_test_review_thread_command(&ctx, &self.state, &msg).await {
+                Ok(handled) => handled,
+                Err(e) => {
+                    tracing::warn!("Failed to process test review thread command: {e}");
+                    false
+                }
+            };
+        if test_review_thread_handled {
+            return;
+        }
+
         if let Err(e) = handle_notification_role_command(&ctx, &self.state, &msg).await {
             tracing::warn!("Failed to process notification role command: {e}");
         }
@@ -486,6 +502,17 @@ fn build_monitor_slash_commands() -> Vec<CreateCommand> {
         CreateCommand::new(SLASH_RUN_CHECK_HERE)
             .description("Run recruit check and post due alert previews in this channel")
             .dm_permission(false),
+        CreateCommand::new(SLASH_TEST_REVIEW_THREAD)
+            .description("Create a real Day 4 test reminder thread for a tracked recruit")
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    SLASH_OPTION_TARGET,
+                    "Tracked recruit Wynn username or Discord user ID",
+                )
+                .required(true),
+            )
+            .dm_permission(false),
     ]
 }
 
@@ -581,6 +608,7 @@ async fn handle_slash_command(
         SLASH_CHECK_UNHANDLED => handle_slash_check_unhandled(ctx, state, command).await,
         SLASH_RUN_CHECK => handle_slash_run_check(ctx, state, command).await,
         SLASH_RUN_CHECK_HERE => handle_slash_run_check_here(ctx, state, command).await,
+        SLASH_TEST_REVIEW_THREAD => handle_slash_test_review_thread(ctx, state, command).await,
         _ => Ok(()),
     }
 }
@@ -1050,6 +1078,72 @@ async fn handle_slash_run_check_here(
             )),
         )
         .await?;
+    Ok(())
+}
+
+async fn handle_slash_test_review_thread(
+    ctx: &DiscordContext,
+    state: &MonitorState,
+    command: &CommandInteraction,
+) -> Result<()> {
+    let Some(guild_id) = command.guild_id else {
+        return respond_slash_text(
+            ctx,
+            command,
+            "This command can only be used inside a server channel.",
+            true,
+        )
+        .await;
+    };
+
+    let member = guild_id.member(&ctx.http, command.user.id).await?;
+    if !member_has_command_access(&member, state.cfg.command_role_id) {
+        let role_hint = state
+            .cfg
+            .command_role_id
+            .map(|role| format!("You need <@&{}> to use this command.", role.get()))
+            .unwrap_or_else(|| {
+                "You do not have access to this command (DISCORD_COMMAND_ROLE_ID).".to_string()
+            });
+        return respond_slash_text(ctx, command, role_hint, true).await;
+    }
+
+    let Some(target_raw) = slash_option_string(command, SLASH_OPTION_TARGET) else {
+        return respond_slash_text(
+            ctx,
+            command,
+            "Missing target. Provide a tracked recruit Wynn username or Discord user ID.",
+            true,
+        )
+        .await;
+    };
+
+    command.defer_ephemeral(&ctx.http).await?;
+
+    match create_test_review_thread(
+        &ctx.http,
+        state,
+        command.channel_id,
+        &parse_review_thread_test_target(target_raw),
+    )
+    .await
+    {
+        Ok(message) => {
+            command
+                .edit_response(&ctx.http, EditInteractionResponse::new().content(message))
+                .await?;
+        }
+        Err(err) => {
+            command
+                .edit_response(
+                    &ctx.http,
+                    EditInteractionResponse::new()
+                        .content(format!("Test review thread failed: {err}")),
+                )
+                .await?;
+        }
+    }
+
     Ok(())
 }
 
@@ -2256,7 +2350,7 @@ async fn hydrate_missing_raid_baselines(
     Ok(())
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(Clone, sqlx::FromRow)]
 struct RecruitAlertCandidate {
     discord_user_id: i64,
     recruit_since: chrono::DateTime<chrono::Utc>,
@@ -2332,6 +2426,34 @@ impl PreviewAlertKind {
             Self::WarningDay4 => 4,
             Self::EscalationDay7 => 7,
         }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ReviewThreadTestTarget {
+    DiscordUserId(i64),
+    WynnUsername(String),
+}
+
+fn parse_discord_user_id_like(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    let candidate = trimmed
+        .strip_prefix("<@")
+        .and_then(|value| value.strip_suffix('>'))
+        .map(|value| value.strip_prefix('!').unwrap_or(value))
+        .unwrap_or(trimmed);
+
+    if candidate.is_empty() || !candidate.chars().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+
+    candidate.parse::<i64>().ok()
+}
+
+fn parse_review_thread_test_target(raw: &str) -> ReviewThreadTestTarget {
+    match parse_discord_user_id_like(raw) {
+        Some(discord_user_id) => ReviewThreadTestTarget::DiscordUserId(discord_user_id),
+        None => ReviewThreadTestTarget::WynnUsername(raw.trim().to_string()),
     }
 }
 
@@ -2463,6 +2585,35 @@ fn parse_run_check_here_command(input: &str) -> Option<Result<()>> {
     }
 
     Some(Ok(()))
+}
+
+fn parse_test_review_thread_command(input: &str) -> Option<Result<ReviewThreadTestTarget>> {
+    let mut parts = input.split_whitespace();
+    let command = parts.next()?.to_ascii_lowercase();
+    if command != TEST_REVIEW_THREAD_COMMAND_PRIMARY && command != TEST_REVIEW_THREAD_COMMAND_ALIAS
+    {
+        return None;
+    }
+
+    let Some(target) = parts.next() else {
+        return Some(Err(anyhow::anyhow!(
+            "Usage: `{TEST_REVIEW_THREAD_COMMAND_PRIMARY} <wynn-username|discord-user-id>`"
+        )));
+    };
+    if parts.next().is_some() {
+        return Some(Err(anyhow::anyhow!(
+            "Usage: `{TEST_REVIEW_THREAD_COMMAND_PRIMARY} <wynn-username|discord-user-id>`"
+        )));
+    }
+
+    let target = target.trim();
+    if target.is_empty() {
+        return Some(Err(anyhow::anyhow!(
+            "Usage: `{TEST_REVIEW_THREAD_COMMAND_PRIMARY} <wynn-username|discord-user-id>`"
+        )));
+    }
+
+    Some(Ok(parse_review_thread_test_target(target)))
 }
 
 fn member_has_command_access(member: &Member, required_role_id: Option<RoleId>) -> bool {
@@ -2979,6 +3130,76 @@ async fn handle_run_check_here_command(
     Ok(true)
 }
 
+async fn handle_test_review_thread_command(
+    ctx: &DiscordContext,
+    state: &MonitorState,
+    message: &Message,
+) -> Result<bool> {
+    if message.author.bot {
+        return Ok(false);
+    }
+
+    let Some(parsed) = parse_test_review_thread_command(&message.content) else {
+        return Ok(false);
+    };
+    let target = match parsed {
+        Ok(target) => target,
+        Err(usage_error) => {
+            message
+                .channel_id
+                .say(&ctx.http, usage_error.to_string())
+                .await?;
+            return Ok(true);
+        }
+    };
+
+    let Some(guild_id) = message.guild_id else {
+        message
+            .channel_id
+            .say(
+                &ctx.http,
+                "This command can only be used inside a server channel.",
+            )
+            .await?;
+        return Ok(true);
+    };
+
+    let member = guild_id.member(&ctx.http, message.author.id).await?;
+    if !member_has_command_access(&member, state.cfg.command_role_id) {
+        let role_hint = state
+            .cfg
+            .command_role_id
+            .map(|role| format!("You need <@&{}> to use this command.", role.get()))
+            .unwrap_or_else(|| {
+                "You do not have access to this command (DISCORD_COMMAND_ROLE_ID).".to_string()
+            });
+        message.channel_id.say(&ctx.http, role_hint).await?;
+        return Ok(true);
+    }
+
+    message
+        .channel_id
+        .say(
+            &ctx.http,
+            "Creating a manual Day 4 review thread test in this channel...",
+        )
+        .await?;
+
+    match create_test_review_thread(&ctx.http, state, message.channel_id, &target).await {
+        Ok(success_message) => {
+            message.channel_id.say(&ctx.http, success_message).await?;
+        }
+        Err(err) => {
+            message
+                .channel_id
+                .say(&ctx.http, format!("Test review thread failed: {err}"))
+                .await?;
+        }
+    }
+
+    Ok(true)
+}
+
 async fn handle_notification_role_command(
     ctx: &DiscordContext,
     state: &MonitorState,
@@ -3387,6 +3608,118 @@ async fn fetch_recruit_alert_candidates(
     Ok(candidates)
 }
 
+fn select_review_thread_test_candidate(
+    candidates: Vec<RecruitAlertCandidate>,
+    target: &ReviewThreadTestTarget,
+) -> Result<RecruitAlertCandidate> {
+    match target {
+        ReviewThreadTestTarget::DiscordUserId(discord_user_id) => candidates
+            .into_iter()
+            .find(|candidate| candidate.discord_user_id == *discord_user_id)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "No active tracked recruit matched Discord user ID `{discord_user_id}`."
+                )
+            }),
+        ReviewThreadTestTarget::WynnUsername(username) => {
+            let mut matches = candidates
+                .into_iter()
+                .filter(|candidate| {
+                    candidate
+                        .wynn_username
+                        .as_deref()
+                        .map(|value| value.eq_ignore_ascii_case(username))
+                        .unwrap_or(false)
+                })
+                .collect::<Vec<_>>();
+
+            match matches.len() {
+                0 => Err(anyhow::anyhow!(
+                    "No active tracked recruit matched Wynn username `{username}`."
+                )),
+                1 => Ok(matches.remove(0)),
+                _ => {
+                    let ids = matches
+                        .into_iter()
+                        .map(|candidate| format!("`{}`", candidate.discord_user_id))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    Err(anyhow::anyhow!(
+                        "Multiple active recruits matched `{username}`. Re-run the command with one of these Discord user IDs: {ids}"
+                    ))
+                }
+            }
+        }
+    }
+}
+
+async fn create_test_review_thread(
+    http: &serenity::http::Http,
+    state: &MonitorState,
+    channel_id: ChannelId,
+    target: &ReviewThreadTestTarget,
+) -> Result<String> {
+    let source_guild_id = state.cfg.source_guild_id.get() as i64;
+    let candidates =
+        fetch_recruit_alert_candidates(&state.db, &state.activity_db, source_guild_id).await?;
+    let candidate = select_review_thread_test_candidate(candidates, target)?;
+
+    let plain_name = candidate
+        .wynn_username
+        .as_deref()
+        .or(candidate.discord_display_name.as_deref())
+        .map(|name| name.replace('@', "(at)"))
+        .unwrap_or_else(|| format!("discord-user-{}", candidate.discord_user_id));
+    let elapsed_days = chrono::Utc::now()
+        .signed_duration_since(candidate.recruit_since)
+        .num_days()
+        .max(0);
+    let embed = build_day4_alert_embed(
+        &plain_name,
+        candidate.recruit_since,
+        elapsed_days,
+        candidate.raid_completions,
+        candidate.raid_since_join,
+        candidate.discord_user_id,
+    );
+
+    let message = channel_id
+        .send_message(
+            http,
+            CreateMessage::new()
+                .content("_Manual Day 4 review thread test: no alert event was recorded._")
+                .embed(embed)
+                .allowed_mentions(
+                    CreateAllowedMentions::new()
+                        .all_users(false)
+                        .all_roles(false)
+                        .everyone(false)
+                        .replied_user(false),
+                ),
+        )
+        .await
+        .context("failed to send manual test reminder message")?;
+
+    let thread_id = create_day4_review_thread(http, channel_id, message.id, &plain_name)
+        .await
+        .ok_or_else(|| anyhow::anyhow!("failed to create the Day 4 review thread"))?;
+
+    post_day4_review_thread_content(
+        http,
+        &state.activity_db,
+        thread_id,
+        &plain_name,
+        candidate.wynn_username.as_deref(),
+        candidate.recruit_since,
+    )
+    .await?;
+
+    Ok(format!(
+        "Created a test Day 4 review thread for `{plain_name}`: <#{}>",
+        thread_id.get()
+    ))
+}
+
 async fn run_check_here_preview(
     http: &serenity::http::Http,
     state: &MonitorState,
@@ -3787,7 +4120,8 @@ async fn maybe_send_threshold_alert(
 #[cfg(test)]
 mod tests {
     use super::{
-        Day4ReviewLinkRow, build_review_reference_text, compute_raids_since_join,
+        Day4ReviewLinkRow, ReviewThreadTestTarget, build_review_reference_text,
+        compute_raids_since_join, parse_discord_user_id_like, parse_test_review_thread_command,
         resolve_recruit_since,
     };
     use chrono::TimeZone;
@@ -3859,5 +4193,50 @@ mod tests {
         );
 
         assert_eq!(reference, "https://discord.com/channels/123/456/789");
+    }
+
+    #[test]
+    fn parse_discord_user_id_like_accepts_mentions_and_raw_ids() {
+        assert_eq!(parse_discord_user_id_like("345323761609736192"), Some(345323761609736192));
+        assert_eq!(
+            parse_discord_user_id_like("<@345323761609736192>"),
+            Some(345323761609736192)
+        );
+        assert_eq!(
+            parse_discord_user_id_like("<@!345323761609736192>"),
+            Some(345323761609736192)
+        );
+        assert_eq!(parse_discord_user_id_like("PlazmaVolt"), None);
+    }
+
+    #[test]
+    fn parse_test_review_thread_command_parses_username_and_id_targets() {
+        let username_target = parse_test_review_thread_command("!test-review-thread PlazmaVolt")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            username_target,
+            ReviewThreadTestTarget::WynnUsername("PlazmaVolt".to_string())
+        );
+
+        let id_target = parse_test_review_thread_command("!test-thread 345323761609736192")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            id_target,
+            ReviewThreadTestTarget::DiscordUserId(345323761609736192)
+        );
+    }
+
+    #[test]
+    fn parse_test_review_thread_command_requires_target() {
+        let error = parse_test_review_thread_command("!test-review-thread")
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("!test-review-thread <wynn-username|discord-user-id>")
+        );
     }
 }

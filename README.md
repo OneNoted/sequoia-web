@@ -147,10 +147,12 @@ Notes:
   - `/check-unhandled [day]` (custom `1-365`, default `4`) for unhandled recruits.
   - `/run-check` to run full sync + alert scan on demand.
   - `/run-check-here` to run full sync + check immediately and post due alert previews in the current channel (no DB write, no role ping).
+  - `/test-review-thread <target>` to post a real Day 4 test reminder in the current channel, create the review thread, and populate it. `target` can be a tracked recruit Wynn username or Discord user ID.
 - Text command equivalents:
   - `!run-check` / `!check-now`
   - `!run-check-here` / `!check-here`
-- Command access for preview/check commands can be restricted via `DISCORD_COMMAND_ROLE_ID`; if unset, they are open to all users.
+  - `!test-review-thread <target>` / `!test-thread <target>`
+- Command access for preview/check/manual-thread-test commands can be restricted via `DISCORD_COMMAND_ROLE_ID`; if unset, they are open to all users.
 - `web` and `bot` both auto-create required tables/schemas on startup.
 
 ## Post-deploy smoke tests
