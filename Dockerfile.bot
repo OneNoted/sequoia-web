@@ -19,6 +19,7 @@ RUN cargo chef cook --release --recipe-path /build/bot-recipe.json
 
 FROM bot-cook AS bot-build
 COPY bot/ bot/
+COPY public/fonts/ public/fonts/
 COPY shared/ shared/
 RUN cargo build --release --manifest-path bot/Cargo.toml --bin sequoia-discord-bot
 
