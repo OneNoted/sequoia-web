@@ -88,8 +88,16 @@ pub struct MetricPoint {
 #[derive(sqlx::FromRow)]
 struct HistoryRow {
     scraped_at: DateTime<Utc>,
-    raid_total: Option<i64>,
+    guild_raid_total: Option<i64>,
     wars_total: Option<i64>,
+}
+
+async fn table_exists(db: &PgPool, table_name: &str) -> bool {
+    sqlx::query_scalar("SELECT COALESCE(to_regclass($1) IS NOT NULL, false)")
+        .bind(table_name)
+        .fetch_one(db)
+        .await
+        .unwrap_or(false)
 }
 
 pub async fn build_activity_report(
@@ -99,19 +107,118 @@ pub async fn build_activity_report(
     recruit_since: DateTime<Utc>,
     generated_at: DateTime<Utc>,
 ) -> Result<ActivityReport> {
-    let rows: Vec<HistoryRow> = sqlx::query_as(
+    let raid_rows = fetch_guild_raid_history(db, username, generated_at).await?;
+    let war_rows: Vec<HistoryRow> = if table_exists(db, "public.player_data_history").await {
+        sqlx::query_as(
+            r#"
+            SELECT scraped_at,
+                   NULL::bigint AS guild_raid_total,
+                   CASE
+                       WHEN jsonb_typeof(global_data->'wars') = 'number'
+                           THEN (global_data->>'wars')::bigint
+                       ELSE NULL
+                   END AS wars_total
+            FROM player_data_history
+            WHERE lower(username) = lower($1)
+              AND scraped_at <= $2
+            ORDER BY scraped_at ASC
+            "#,
+        )
+        .bind(username)
+        .bind(generated_at)
+        .fetch_all(db)
+        .await
+        .with_context(|| format!("failed to fetch player_data_history for {username}"))?
+    } else {
+        Vec::new()
+    };
+
+    let latest_scraped_at = raid_rows
+        .last()
+        .map(|row| row.scraped_at)
+        .into_iter()
+        .chain(war_rows.last().map(|row| row.scraped_at))
+        .max();
+
+    Ok(ActivityReport {
+        display_name: sanitize_label(display_name),
+        recruit_since,
+        generated_at,
+        latest_scraped_at,
+        raids: build_metric_report(
+            "Guild Raids Since Join",
+            recruit_since,
+            generated_at,
+            &raid_rows,
+            |row| row.guild_raid_total,
+        ),
+        wars: build_metric_report(
+            "Wars Since Join",
+            recruit_since,
+            generated_at,
+            &war_rows,
+            |row| row.wars_total,
+        ),
+    })
+}
+
+async fn fetch_guild_raid_history(
+    db: &PgPool,
+    username: &str,
+    generated_at: DateTime<Utc>,
+) -> Result<Vec<HistoryRow>> {
+    let snapshot_rows: Vec<HistoryRow> = if table_exists(db, "public.guild_snapshot").await {
+        sqlx::query_as(
+            r#"
+            SELECT updated_at AS scraped_at,
+                   COALESCE(
+                       NULLIF(guild_data #>> ARRAY['members', 'owner', $1, 'guildRaids', 'total'], '')::bigint,
+                       NULLIF(guild_data #>> ARRAY['members', 'chief', $1, 'guildRaids', 'total'], '')::bigint,
+                       NULLIF(guild_data #>> ARRAY['members', 'strategist', $1, 'guildRaids', 'total'], '')::bigint,
+                       NULLIF(guild_data #>> ARRAY['members', 'captain', $1, 'guildRaids', 'total'], '')::bigint,
+                       NULLIF(guild_data #>> ARRAY['members', 'recruiter', $1, 'guildRaids', 'total'], '')::bigint,
+                       NULLIF(guild_data #>> ARRAY['members', 'recruit', $1, 'guildRaids', 'total'], '')::bigint
+                   ) AS guild_raid_total,
+                   NULL::bigint AS wars_total
+            FROM guild_snapshot
+            WHERE updated_at <= $2
+              AND (
+                  guild_data #> ARRAY['members', 'owner', $1] IS NOT NULL
+                  OR guild_data #> ARRAY['members', 'chief', $1] IS NOT NULL
+                  OR guild_data #> ARRAY['members', 'strategist', $1] IS NOT NULL
+                  OR guild_data #> ARRAY['members', 'captain', $1] IS NOT NULL
+                  OR guild_data #> ARRAY['members', 'recruiter', $1] IS NOT NULL
+                  OR guild_data #> ARRAY['members', 'recruit', $1] IS NOT NULL
+              )
+            ORDER BY updated_at ASC
+            "#,
+        )
+        .bind(username)
+        .bind(generated_at)
+        .fetch_all(db)
+        .await
+        .with_context(|| format!("failed to fetch guild_snapshot history for {username}"))?
+    } else {
+        Vec::new()
+    };
+
+    if !snapshot_rows.is_empty() {
+        return Ok(snapshot_rows);
+    }
+
+    if !table_exists(db, "public.player_data_history").await {
+        return Ok(Vec::new());
+    }
+
+    let player_rows = sqlx::query_as(
         r#"
         SELECT scraped_at,
                CASE
-                   WHEN jsonb_typeof(global_data->'raids'->'total') = 'number'
-                       THEN (global_data->'raids'->>'total')::bigint
+                   WHEN jsonb_typeof(global_data->'guildRaids'->'total') = 'number'
+                       THEN (global_data->'guildRaids'->>'total')::bigint
                    ELSE NULL
-               END AS raid_total,
-               CASE
-                   WHEN jsonb_typeof(global_data->'wars') = 'number'
-                       THEN (global_data->>'wars')::bigint
-                   ELSE NULL
-               END AS wars_total
+               END AS guild_raid_total,
+               NULL::bigint AS wars_total
         FROM player_data_history
         WHERE lower(username) = lower($1)
           AND scraped_at <= $2
@@ -122,28 +229,11 @@ pub async fn build_activity_report(
     .bind(generated_at)
     .fetch_all(db)
     .await
-    .with_context(|| format!("failed to fetch player_data_history for {username}"))?;
+    .with_context(|| {
+        format!("failed to fetch fallback player_data_history guildRaids for {username}")
+    })?;
 
-    Ok(ActivityReport {
-        display_name: sanitize_label(display_name),
-        recruit_since,
-        generated_at,
-        latest_scraped_at: rows.last().map(|row| row.scraped_at),
-        raids: build_metric_report(
-            "Guild Raids Since Join",
-            recruit_since,
-            generated_at,
-            &rows,
-            |row| row.raid_total,
-        ),
-        wars: build_metric_report(
-            "Wars Since Join",
-            recruit_since,
-            generated_at,
-            &rows,
-            |row| row.wars_total,
-        ),
-    })
+    Ok(player_rows)
 }
 
 fn build_metric_report<F>(
@@ -551,7 +641,7 @@ mod tests {
     fn row(hours: i64, raids: Option<i64>, wars: Option<i64>) -> HistoryRow {
         HistoryRow {
             scraped_at: Utc.with_ymd_and_hms(2026, 3, 1, 0, 0, 0).unwrap() + Duration::hours(hours),
-            raid_total: raids,
+            guild_raid_total: raids,
             wars_total: wars,
         }
     }
@@ -565,7 +655,7 @@ mod tests {
             row(30, Some(12), None),
         ];
 
-        let baseline = select_baseline(&rows, recruit_since, &|row| row.raid_total);
+        let baseline = select_baseline(&rows, recruit_since, &|row| row.guild_raid_total);
 
         assert_eq!(baseline, Some((row(24, Some(10), None).scraped_at, 10)));
     }
@@ -579,7 +669,7 @@ mod tests {
             row(36, None, None),
         ];
 
-        let baseline = select_baseline(&rows, recruit_since, &|row| row.raid_total);
+        let baseline = select_baseline(&rows, recruit_since, &|row| row.guild_raid_total);
 
         assert_eq!(baseline, Some((row(24, Some(10), None).scraped_at, 10)));
     }
@@ -594,8 +684,9 @@ mod tests {
             row(39, Some(14), None),
         ];
 
-        let points =
-            bucket_cumulative_points(&rows, recruit_since, generated_at, 10, |row| row.raid_total);
+        let points = bucket_cumulative_points(&rows, recruit_since, generated_at, 10, |row| {
+            row.guild_raid_total
+        });
 
         assert_eq!(points[0].value, 0);
         assert_eq!(points[1].value, 5);
@@ -614,7 +705,7 @@ mod tests {
             recruit_since,
             generated_at,
             &rows,
-            |row| row.raid_total,
+            |row| row.guild_raid_total,
         );
 
         assert_eq!(report.current_total, Some(14));

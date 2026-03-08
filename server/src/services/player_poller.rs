@@ -664,7 +664,7 @@ async fn run_guild_cycle(
         .await
         .unwrap_or_else(|_| Vec::new());
 
-    let guild_url = format!("{WYNNCRAFT_API}/guild/{DEFAULT_GUILD_NAME}");
+    let guild_url = format!("{WYNNCRAFT_API}/guild/{DEFAULT_GUILD_NAME}?identifier=username");
     let guild_value = fetch_json_with_retry::<serde_json::Value>(client, &guild_url, 3)
         .await?
         .ok_or_else(|| anyhow!("guild endpoint unavailable: {guild_url}"))?;
@@ -1047,7 +1047,7 @@ async fn load_full_sweep_targets(
     client: &reqwest::Client,
     db: &PgPool,
 ) -> Result<FullSweepTargets> {
-    let guild_url = format!("{WYNNCRAFT_API}/guild/{DEFAULT_GUILD_NAME}");
+    let guild_url = format!("{WYNNCRAFT_API}/guild/{DEFAULT_GUILD_NAME}?identifier=username");
 
     match fetch_json_with_retry::<serde_json::Value>(client, &guild_url, 3).await {
         Ok(Some(guild_value)) => {
