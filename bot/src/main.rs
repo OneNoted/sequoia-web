@@ -1,3 +1,4 @@
+mod activity_chart;
 mod legacy_commands;
 
 use std::collections::{HashMap, HashSet};
@@ -10,10 +11,11 @@ use anyhow::{Context, Result};
 use reqwest::Client as HttpClient;
 use serde::Deserialize;
 use serenity::all::{
-    ChannelId, CommandInteraction, CommandOptionType, CreateAllowedMentions, CreateCommand,
-    CreateCommandOption, CreateEmbed, CreateInteractionResponse, CreateInteractionResponseMessage,
-    CreateMessage, EditInteractionResponse, EventHandler, GatewayIntents, GuildId,
-    GuildMemberUpdateEvent, Interaction, Member, Message, Ready, RoleId, User, UserId,
+    AutoArchiveDuration, ChannelId, CommandInteraction, CommandOptionType, CreateAllowedMentions,
+    CreateAttachment, CreateCommand, CreateCommandOption, CreateEmbed, CreateInteractionResponse,
+    CreateInteractionResponseMessage, CreateMessage, CreateThread, EditInteractionResponse,
+    EventHandler, GatewayIntents, GuildId, GuildMemberUpdateEvent, Interaction, Member, Message,
+    Ready, RoleId, User, UserId,
 };
 use serenity::async_trait;
 use serenity::prelude::{Client, Context as DiscordContext};
@@ -737,16 +739,23 @@ async fn handle_slash_preview_reminder(
         .replace('@', "(at)");
     let cycle_started_at = chrono::Utc::now() - chrono::Duration::days(preview_kind.elapsed_days());
     let preview_user_id = command.user.id.get() as i64;
-    let embed = build_alert_embed(
-        &preview_name,
-        cycle_started_at,
-        preview_kind.threshold_days(),
-        preview_kind.elapsed_days(),
-        None,
-        None,
-        preview_user_id,
-        preview_kind.label(),
-    );
+    let embed = match preview_kind {
+        PreviewAlertKind::WarningDay4 => build_day4_alert_embed(
+            &preview_name,
+            cycle_started_at,
+            preview_kind.elapsed_days(),
+            None,
+            None,
+            preview_user_id,
+        ),
+        PreviewAlertKind::EscalationDay7 => build_day7_linkback_embed(
+            &preview_name,
+            cycle_started_at,
+            preview_kind.elapsed_days(),
+            preview_user_id,
+            "Preview does not create a Day 4 review thread.",
+        ),
+    };
 
     command
         .create_response(
@@ -1085,6 +1094,7 @@ async fn ensure_monitor_schema(db: &PgPool) -> Result<()> {
             threshold_days INT NOT NULL CHECK (threshold_days IN (4, 7)),
             channel_id BIGINT NOT NULL,
             message_id BIGINT NOT NULL,
+            thread_id BIGINT,
             sent_at TIMESTAMPTZ NOT NULL DEFAULT now(),
             UNIQUE (source_guild_id, discord_user_id, cycle_started_at, threshold_days, channel_id)
         )
@@ -1126,6 +1136,9 @@ async fn ensure_monitor_schema(db: &PgPool) -> Result<()> {
     )
     .execute(db)
     .await?;
+    sqlx::query("ALTER TABLE recruit_alert_events ADD COLUMN IF NOT EXISTS thread_id BIGINT")
+        .execute(db)
+        .await?;
 
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_recruit_tracking_state_state_since ON recruit_tracking_state(state, recruit_since)",
@@ -1863,6 +1876,13 @@ struct RecruitAlertCandidateRow {
 }
 
 #[derive(sqlx::FromRow)]
+struct Day4ReviewLinkRow {
+    channel_id: i64,
+    message_id: i64,
+    thread_id: Option<i64>,
+}
+
+#[derive(sqlx::FromRow)]
 struct UnhandledRecruitRow {
     discord_user_id: i64,
     recruit_since: chrono::DateTime<chrono::Utc>,
@@ -1885,24 +1905,10 @@ enum PreviewAlertKind {
 }
 
 impl PreviewAlertKind {
-    fn threshold_days(self) -> i32 {
-        match self {
-            Self::WarningDay4 => 4,
-            Self::EscalationDay7 => 7,
-        }
-    }
-
     fn elapsed_days(self) -> i64 {
         match self {
             Self::WarningDay4 => 4,
             Self::EscalationDay7 => 7,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::WarningDay4 => "WARNING",
-            Self::EscalationDay7 => "ESCALATION",
         }
     }
 }
@@ -2044,51 +2050,34 @@ fn member_has_command_access(member: &Member, required_role_id: Option<RoleId>) 
     }
 }
 
-fn build_alert_embed(
+fn format_metric_value(value: Option<i64>) -> String {
+    value
+        .map(|inner| inner.to_string())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+fn build_day4_alert_embed(
     plain_name: &str,
     cycle_started_at: chrono::DateTime<chrono::Utc>,
-    threshold_days: i32,
     elapsed_days: i64,
     raid_completions: Option<i64>,
     raid_since_join: Option<i64>,
     discord_user_id: i64,
-    label: &str,
 ) -> CreateEmbed {
     let joined_ts = cycle_started_at.timestamp();
-    let header = if label.eq_ignore_ascii_case("ESCALATION") {
-        "Recruit Promotion Escalation"
-    } else {
-        "Recruit Promotion Reminder"
-    };
-    let color = if label.eq_ignore_ascii_case("ESCALATION") {
-        0xED4245
-    } else {
-        0xFEE75C
-    };
-
     CreateEmbed::new()
-        .title(format!("{header} (Day {threshold_days})"))
-        .color(color)
+        .title("Recruit Promotion Reminder (Day 4)")
+        .color(0xFEE75C)
         .field("Name", format!("`{plain_name}`"), true)
         .field("Days as Recruit", format!("`{elapsed_days}`"), true)
         .field(
             "Guild Raids",
-            format!(
-                "`{}`",
-                raid_completions
-                    .map(|value| value.to_string())
-                    .unwrap_or_else(|| "unknown".to_string())
-            ),
+            format!("`{}`", format_metric_value(raid_completions)),
             true,
         )
         .field(
             "Raids Since Guild Join",
-            format!(
-                "`{}`",
-                raid_since_join
-                    .map(|value| value.to_string())
-                    .unwrap_or_else(|| "unknown".to_string())
-            ),
+            format!("`{}`", format_metric_value(raid_since_join)),
             true,
         )
         .field(
@@ -2098,6 +2087,85 @@ fn build_alert_embed(
         )
         .field("Discord User", format!("<@{discord_user_id}>"), true)
         .field("Discord User ID", format!("`{discord_user_id}`"), false)
+}
+
+fn build_day7_linkback_embed(
+    plain_name: &str,
+    cycle_started_at: chrono::DateTime<chrono::Utc>,
+    elapsed_days: i64,
+    discord_user_id: i64,
+    review_reference: &str,
+) -> CreateEmbed {
+    let joined_ts = cycle_started_at.timestamp();
+    CreateEmbed::new()
+        .title("Recruit Promotion Escalation (Day 7)")
+        .color(0xED4245)
+        .field("Name", format!("`{plain_name}`"), true)
+        .field("Days as Recruit", format!("`{elapsed_days}`"), true)
+        .field(
+            "Joined Guild (Wynncraft)",
+            format!("<t:{joined_ts}:F> (<t:{joined_ts}:R>)"),
+            false,
+        )
+        .field("Discord User", format!("<@{discord_user_id}>"), true)
+        .field("Day 4 Review", review_reference.to_string(), false)
+}
+
+fn build_day4_message_url(source_guild_id: i64, channel_id: i64, message_id: i64) -> String {
+    format!("https://discord.com/channels/{source_guild_id}/{channel_id}/{message_id}")
+}
+
+fn build_review_reference_text(
+    source_guild_id: i64,
+    review_link: Option<&Day4ReviewLinkRow>,
+) -> String {
+    match review_link {
+        Some(Day4ReviewLinkRow {
+            thread_id: Some(thread_id),
+            ..
+        }) => format!("<#{}>", thread_id),
+        Some(row) => build_day4_message_url(source_guild_id, row.channel_id, row.message_id),
+        None => "Day 4 review thread not found.".to_string(),
+    }
+}
+
+fn build_review_thread_name(plain_name: &str) -> String {
+    let mut sanitized: String = plain_name
+        .chars()
+        .map(|ch| match ch {
+            '\n' | '\r' | '\t' => ' ',
+            _ => ch,
+        })
+        .collect();
+    sanitized.truncate(78);
+    let trimmed = sanitized.trim();
+    if trimmed.is_empty() {
+        "Recruit Review".to_string()
+    } else {
+        format!("Recruit Review: {trimmed}")
+    }
+}
+
+fn build_chart_filename(plain_name: &str) -> String {
+    let mut slug = plain_name
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>();
+    while slug.contains("--") {
+        slug = slug.replace("--", "-");
+    }
+    let slug = slug.trim_matches('-');
+    if slug.is_empty() {
+        "recruit-activity".to_string()
+    } else {
+        format!("recruit-activity-{slug}")
+    }
 }
 
 async fn handle_preview_alert_command(
@@ -2156,16 +2224,23 @@ async fn handle_preview_alert_command(
         .replace('@', "(at)");
     let cycle_started_at = chrono::Utc::now() - chrono::Duration::days(kind.elapsed_days());
     let preview_user_id = message.author.id.get() as i64;
-    let embed = build_alert_embed(
-        &preview_name,
-        cycle_started_at,
-        kind.threshold_days(),
-        kind.elapsed_days(),
-        None,
-        None,
-        preview_user_id,
-        kind.label(),
-    );
+    let embed = match kind {
+        PreviewAlertKind::WarningDay4 => build_day4_alert_embed(
+            &preview_name,
+            cycle_started_at,
+            kind.elapsed_days(),
+            None,
+            None,
+            preview_user_id,
+        ),
+        PreviewAlertKind::EscalationDay7 => build_day7_linkback_embed(
+            &preview_name,
+            cycle_started_at,
+            kind.elapsed_days(),
+            preview_user_id,
+            "Preview does not create a Day 4 review thread.",
+        ),
+    };
 
     message
         .channel_id
@@ -2793,15 +2868,13 @@ async fn run_check_here_preview(
             .unwrap_or_else(|| format!("discord-user-{}", candidate.discord_user_id));
 
         if elapsed.num_hours() >= HOURS_BEFORE_WARNING {
-            let embed = build_alert_embed(
+            let embed = build_day4_alert_embed(
                 &plain_name,
                 candidate.recruit_since,
-                4,
                 elapsed.num_days(),
                 candidate.raid_completions,
                 candidate.raid_since_join,
                 candidate.discord_user_id,
-                "WARNING",
             );
             channel_id
                 .send_message(
@@ -2820,15 +2893,12 @@ async fn run_check_here_preview(
         }
 
         if elapsed.num_hours() >= HOURS_BEFORE_ESCALATION {
-            let embed = build_alert_embed(
+            let embed = build_day7_linkback_embed(
                 &plain_name,
                 candidate.recruit_since,
-                7,
                 elapsed.num_days(),
-                candidate.raid_completions,
-                candidate.raid_since_join,
                 candidate.discord_user_id,
-                "ESCALATION",
+                "Preview does not create a Day 4 review thread.",
             );
             channel_id
                 .send_message(
@@ -2848,6 +2918,169 @@ async fn run_check_here_preview(
     }
 
     Ok(sent_count)
+}
+
+async fn fetch_day4_review_link(
+    db: &PgPool,
+    source_guild_id: i64,
+    discord_user_id: i64,
+    cycle_started_at: chrono::DateTime<chrono::Utc>,
+) -> Result<Option<Day4ReviewLinkRow>> {
+    let row = sqlx::query_as(
+        r#"
+        SELECT channel_id, message_id, thread_id
+        FROM recruit_alert_events
+        WHERE source_guild_id = $1
+          AND discord_user_id = $2
+          AND cycle_started_at = $3
+          AND threshold_days = 4
+        ORDER BY sent_at ASC
+        LIMIT 1
+        "#,
+    )
+    .bind(source_guild_id)
+    .bind(discord_user_id)
+    .bind(cycle_started_at)
+    .fetch_optional(db)
+    .await?;
+
+    Ok(row)
+}
+
+async fn create_day4_review_thread(
+    http: &serenity::http::Http,
+    channel_id: ChannelId,
+    message_id: serenity::all::MessageId,
+    plain_name: &str,
+) -> Option<ChannelId> {
+    let thread_name = build_review_thread_name(plain_name);
+    for duration in [
+        AutoArchiveDuration::OneWeek,
+        AutoArchiveDuration::ThreeDays,
+        AutoArchiveDuration::OneDay,
+    ] {
+        let builder = CreateThread::new(thread_name.clone()).auto_archive_duration(duration);
+        match channel_id
+            .create_thread_from_message(http, message_id, builder)
+            .await
+        {
+            Ok(thread) => return Some(thread.id),
+            Err(err) => {
+                tracing::warn!(
+                    "Failed to create Day 4 review thread with archive duration {:?}: {}",
+                    duration,
+                    err
+                );
+            }
+        }
+    }
+
+    None
+}
+
+async fn post_day4_review_thread_content(
+    http: &serenity::http::Http,
+    db: &PgPool,
+    thread_id: ChannelId,
+    plain_name: &str,
+    wynn_username: Option<&str>,
+    cycle_started_at: chrono::DateTime<chrono::Utc>,
+) -> Result<()> {
+    let allowed_mentions = CreateAllowedMentions::new()
+        .all_users(false)
+        .all_roles(false)
+        .everyone(false)
+        .replied_user(false);
+
+    let Some(wynn_username) = wynn_username else {
+        thread_id
+            .send_message(
+                http,
+                CreateMessage::new()
+                    .content(format!(
+                        "Activity since recruit join is unavailable for `{plain_name}` right now.\nReason: no matched Wynn username was found for this recruit."
+                    ))
+                    .allowed_mentions(allowed_mentions),
+            )
+            .await
+            .context("failed to send Day 4 review thread fallback message")?;
+        return Ok(());
+    };
+
+    match activity_chart::build_activity_report(
+        db,
+        wynn_username,
+        plain_name,
+        cycle_started_at,
+        chrono::Utc::now(),
+    )
+    .await
+    {
+        Ok(report) if report.has_any_chart_data() => {
+            let filename = format!("{}.png", build_chart_filename(plain_name));
+            match activity_chart::render_combined_chart(&report) {
+                Ok(chart_png) => {
+                    thread_id
+                        .send_message(
+                            http,
+                            CreateMessage::new()
+                                .content(report.summary_text())
+                                .add_file(CreateAttachment::bytes(chart_png, filename))
+                                .allowed_mentions(allowed_mentions),
+                        )
+                        .await
+                        .context("failed to send Day 4 review chart message")?;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        "Failed to render recruit activity chart for {}: {}",
+                        wynn_username,
+                        err
+                    );
+                    thread_id
+                        .send_message(
+                            http,
+                            CreateMessage::new()
+                                .content(report.unavailable_text())
+                                .allowed_mentions(allowed_mentions),
+                        )
+                        .await
+                        .context("failed to send Day 4 review chart fallback")?;
+                }
+            }
+        }
+        Ok(report) => {
+            thread_id
+                .send_message(
+                    http,
+                    CreateMessage::new()
+                        .content(report.unavailable_text())
+                        .allowed_mentions(allowed_mentions),
+                )
+                .await
+                .context("failed to send Day 4 review unavailable message")?;
+        }
+        Err(err) => {
+            tracing::warn!(
+                "Failed to build recruit activity report for {}: {}",
+                wynn_username,
+                err
+            );
+            thread_id
+                .send_message(
+                    http,
+                    CreateMessage::new()
+                        .content(format!(
+                            "Activity since recruit join is unavailable for `{plain_name}` right now.\nReason: the bot could not build the chart data from stored player history."
+                        ))
+                        .allowed_mentions(allowed_mentions),
+                )
+                .await
+                .context("failed to send Day 4 review error message")?;
+        }
+    }
+
+    Ok(())
 }
 
 async fn maybe_send_threshold_alert(
@@ -2906,16 +3139,29 @@ async fn maybe_send_threshold_alert(
             continue;
         }
 
-        let embed = build_alert_embed(
-            &plain_name,
-            cycle_started_at,
-            threshold_days,
-            elapsed_days,
-            raid_completions,
-            raid_since_join,
-            discord_user_id,
-            label,
-        );
+        let review_link = if threshold_days == 7 {
+            fetch_day4_review_link(db, source_guild_id, discord_user_id, cycle_started_at).await?
+        } else {
+            None
+        };
+        let embed = if threshold_days == 4 {
+            build_day4_alert_embed(
+                &plain_name,
+                cycle_started_at,
+                elapsed_days,
+                raid_completions,
+                raid_since_join,
+                discord_user_id,
+            )
+        } else {
+            build_day7_linkback_embed(
+                &plain_name,
+                cycle_started_at,
+                elapsed_days,
+                discord_user_id,
+                &build_review_reference_text(source_guild_id, review_link.as_ref()),
+            )
+        };
         let mut outbound = CreateMessage::new().embed(embed);
         let mut allowed_mentions = CreateAllowedMentions::new()
             .all_users(false)
@@ -2940,6 +3186,33 @@ async fn maybe_send_threshold_alert(
             .await
             .with_context(|| format!("failed to send {label} alert"))?;
 
+        let thread_id = if threshold_days == 4 {
+            let thread_id =
+                create_day4_review_thread(http, channel_id, message.id, &plain_name).await;
+            if let Some(thread_id) = thread_id {
+                if let Err(err) = post_day4_review_thread_content(
+                    http,
+                    db,
+                    thread_id,
+                    &plain_name,
+                    wynn_username,
+                    cycle_started_at,
+                )
+                .await
+                {
+                    tracing::warn!(
+                        "Failed to populate Day 4 review thread for {} (thread={}): {}",
+                        plain_name,
+                        thread_id,
+                        err
+                    );
+                }
+            }
+            thread_id
+        } else {
+            None
+        };
+
         sqlx::query(
             r#"
             INSERT INTO recruit_alert_events (
@@ -2948,9 +3221,10 @@ async fn maybe_send_threshold_alert(
                 cycle_started_at,
                 threshold_days,
                 channel_id,
-                message_id
+                message_id,
+                thread_id
             )
-            VALUES ($1, $2, $3, $4, $5, $6)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
             ON CONFLICT (source_guild_id, discord_user_id, cycle_started_at, threshold_days, channel_id)
             DO NOTHING
             "#,
@@ -2961,6 +3235,7 @@ async fn maybe_send_threshold_alert(
         .bind(threshold_days)
         .bind(channel_id.get() as i64)
         .bind(message.id.get() as i64)
+        .bind(thread_id.map(|value| value.get() as i64))
         .execute(db)
         .await?;
     }
@@ -2970,7 +3245,10 @@ async fn maybe_send_threshold_alert(
 
 #[cfg(test)]
 mod tests {
-    use super::{compute_raids_since_join, resolve_recruit_since};
+    use super::{
+        Day4ReviewLinkRow, build_review_reference_text, compute_raids_since_join,
+        resolve_recruit_since,
+    };
     use chrono::TimeZone;
 
     #[test]
@@ -3012,5 +3290,33 @@ mod tests {
             resolve_recruit_since(Some(existing), Some(existing));
         assert_eq!(resolved_same, Some(existing));
         assert!(!is_new_cycle_same);
+    }
+
+    #[test]
+    fn build_review_reference_prefers_thread_mention_when_thread_exists() {
+        let reference = build_review_reference_text(
+            123,
+            Some(&Day4ReviewLinkRow {
+                channel_id: 456,
+                message_id: 789,
+                thread_id: Some(321),
+            }),
+        );
+
+        assert_eq!(reference, "<#321>");
+    }
+
+    #[test]
+    fn build_review_reference_falls_back_to_message_link() {
+        let reference = build_review_reference_text(
+            123,
+            Some(&Day4ReviewLinkRow {
+                channel_id: 456,
+                message_id: 789,
+                thread_id: None,
+            }),
+        );
+
+        assert_eq!(reference, "https://discord.com/channels/123/456/789");
     }
 }
