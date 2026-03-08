@@ -14,11 +14,12 @@ use regex::Regex;
 use reqwest::Client as HttpClient;
 use serde::Deserialize;
 use serenity::all::{
-    AutoArchiveDuration, ChannelId, CommandInteraction, CommandOptionType, CreateAllowedMentions,
-    CreateAttachment, CreateCommand, CreateCommandOption, CreateEmbed, CreateInteractionResponse,
+    AutoArchiveDuration, ButtonStyle, ChannelId, CommandInteraction, CommandOptionType,
+    ComponentInteraction, CreateActionRow, CreateAllowedMentions, CreateAttachment, CreateButton,
+    CreateCommand, CreateCommandOption, CreateEmbed, CreateInteractionResponse,
     CreateInteractionResponseMessage, CreateMessage, CreateThread, EditInteractionResponse,
-    EventHandler, GatewayIntents, GuildId, GuildMemberUpdateEvent, Interaction, Member, Message,
-    Ready, RoleId, User, UserId,
+    EditMessage, EventHandler, GatewayIntents, GuildId, GuildMemberUpdateEvent, Interaction,
+    Member, Message, Ready, RoleId, User, UserId,
 };
 use serenity::async_trait;
 use serenity::prelude::{Client, Context as DiscordContext};
@@ -43,6 +44,7 @@ const TEST_REVIEW_THREAD_COMMAND_PRIMARY: &str = "!test-review-thread";
 const TEST_REVIEW_THREAD_COMMAND_ALIAS: &str = "!test-thread";
 const PLAYER_STATS_COMMAND_PRIMARY: &str = "!player-stats";
 const PLAYER_STATS_COMMAND_ALIAS: &str = "!stats";
+const PLAYER_STATS_COMPONENT_PREFIX: &str = "player-stats-page";
 const SLASH_NOTIFY_REMINDERS: &str = "notify-reminders";
 const SLASH_PREVIEW_REMINDER: &str = "preview-reminder";
 const SLASH_CHECK_UNHANDLED: &str = "check-unhandled";
@@ -267,12 +269,22 @@ impl EventHandler for MonitorHandler {
     }
 
     async fn interaction_create(&self, ctx: DiscordContext, interaction: Interaction) {
-        let Some(command) = interaction.command() else {
-            return;
-        };
-
-        if let Err(e) = handle_slash_command(&ctx, &self.state, &command).await {
-            tracing::warn!("Failed to process slash command {}: {e}", command.data.name);
+        match interaction {
+            Interaction::Command(command) => {
+                if let Err(e) = handle_slash_command(&ctx, &self.state, &command).await {
+                    tracing::warn!("Failed to process slash command {}: {e}", command.data.name);
+                }
+            }
+            Interaction::Component(component) => {
+                if let Err(e) = handle_component_interaction(&ctx, &self.state, &component).await
+                {
+                    tracing::warn!(
+                        "Failed to process component interaction {}: {e}",
+                        component.data.custom_id
+                    );
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1248,12 +1260,12 @@ async fn handle_slash_player_stats(
         Err(err) => return respond_slash_text(ctx, command, err.to_string(), true).await,
     };
 
-    command.defer_ephemeral(&ctx.http).await?;
+    command.defer(&ctx.http).await?;
 
-    match send_player_stats_chart(&ctx.http, state, command.channel_id, username, page).await {
-        Ok(message) => {
+    match render_player_stats_message_payload(state, username, page).await {
+        Ok(payload) => {
             command
-                .edit_response(&ctx.http, EditInteractionResponse::new().content(message))
+                .edit_response(&ctx.http, payload.into_edit_interaction_response())
                 .await?;
         }
         Err(err) => {
@@ -1262,6 +1274,92 @@ async fn handle_slash_player_stats(
                     &ctx.http,
                     EditInteractionResponse::new()
                         .content(format!("Player stats chart failed: {err}")),
+                )
+                .await?;
+        }
+    }
+
+    Ok(())
+}
+
+async fn handle_component_interaction(
+    ctx: &DiscordContext,
+    state: &MonitorState,
+    component: &ComponentInteraction,
+) -> Result<()> {
+    let Some(parsed) = parse_player_stats_component_id(&component.data.custom_id) else {
+        return Ok(());
+    };
+    let request = match parsed {
+        Ok(request) => request,
+        Err(err) => {
+            component
+                .create_response(
+                    &ctx.http,
+                    CreateInteractionResponse::Message(
+                        CreateInteractionResponseMessage::new()
+                            .content(format!("Player stats chart failed: {err}"))
+                            .ephemeral(true),
+                    ),
+                )
+                .await?;
+            return Ok(());
+        }
+    };
+
+    let Some(member) = component.member.as_ref() else {
+        component
+            .create_response(
+                &ctx.http,
+                CreateInteractionResponse::Message(
+                    CreateInteractionResponseMessage::new()
+                        .content("This control can only be used inside a server channel.")
+                        .ephemeral(true),
+                ),
+            )
+            .await?;
+        return Ok(());
+    };
+
+    if !member_has_command_access(member, state.cfg.command_role_id) {
+        let role_hint = state
+            .cfg
+            .command_role_id
+            .map(|role| format!("You need <@&{}> to use this command.", role.get()))
+            .unwrap_or_else(|| {
+                "You do not have access to this command (DISCORD_COMMAND_ROLE_ID).".to_string()
+            });
+        component
+            .create_response(
+                &ctx.http,
+                CreateInteractionResponse::Message(
+                    CreateInteractionResponseMessage::new()
+                        .content(role_hint)
+                        .ephemeral(true),
+                ),
+            )
+            .await?;
+        return Ok(());
+    }
+
+    match render_player_stats_message_payload(state, &request.username, request.page).await {
+        Ok(payload) => {
+            component
+                .create_response(
+                    &ctx.http,
+                    CreateInteractionResponse::UpdateMessage(payload.into_interaction_message()),
+                )
+                .await?;
+        }
+        Err(err) => {
+            component
+                .create_response(
+                    &ctx.http,
+                    CreateInteractionResponse::Message(
+                        CreateInteractionResponseMessage::new()
+                            .content(format!("Player stats chart failed: {err}"))
+                            .ephemeral(true),
+                    ),
                 )
                 .await?;
         }
@@ -2574,6 +2672,63 @@ struct PlayerStatsCommandRequest {
     page: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PlayerStatsComponentRequest {
+    username: String,
+    page: usize,
+}
+
+struct PlayerStatsMessagePayload {
+    content: String,
+    filename: String,
+    png: Vec<u8>,
+    components: Vec<CreateActionRow>,
+}
+
+impl PlayerStatsMessagePayload {
+    fn into_edit_message(self) -> EditMessage {
+        EditMessage::new()
+            .content(self.content)
+            .new_attachment(CreateAttachment::bytes(self.png, self.filename))
+            .components(self.components)
+            .allowed_mentions(
+                CreateAllowedMentions::new()
+                    .all_users(false)
+                    .all_roles(false)
+                    .everyone(false)
+                    .replied_user(false),
+            )
+    }
+
+    fn into_interaction_message(self) -> CreateInteractionResponseMessage {
+        CreateInteractionResponseMessage::new()
+            .content(self.content)
+            .add_file(CreateAttachment::bytes(self.png, self.filename))
+            .components(self.components)
+            .allowed_mentions(
+                CreateAllowedMentions::new()
+                    .all_users(false)
+                    .all_roles(false)
+                    .everyone(false)
+                    .replied_user(false),
+            )
+    }
+
+    fn into_edit_interaction_response(self) -> EditInteractionResponse {
+        EditInteractionResponse::new()
+            .content(self.content)
+            .new_attachment(CreateAttachment::bytes(self.png, self.filename))
+            .components(self.components)
+            .allowed_mentions(
+                CreateAllowedMentions::new()
+                    .all_users(false)
+                    .all_roles(false)
+                    .everyone(false)
+                    .replied_user(false),
+            )
+    }
+}
+
 fn parse_discord_user_id_like(raw: &str) -> Option<i64> {
     let trimmed = raw.trim();
     let candidate = trimmed
@@ -2806,6 +2961,68 @@ fn parse_player_stats_command(input: &str) -> Option<Result<PlayerStatsCommandRe
         username: username.to_string(),
         page,
     }))
+}
+
+fn build_player_stats_component_id(username: &str, page: usize) -> String {
+    format!("{PLAYER_STATS_COMPONENT_PREFIX}:{page}:{}", username.trim())
+}
+
+fn parse_player_stats_component_id(raw: &str) -> Option<Result<PlayerStatsComponentRequest>> {
+    let mut parts = raw.splitn(3, ':');
+    let prefix = parts.next()?;
+    if prefix != PLAYER_STATS_COMPONENT_PREFIX {
+        return None;
+    }
+
+    let page = match parse_player_stats_page(parts.next()) {
+        Ok(page) => page,
+        Err(err) => return Some(Err(err)),
+    };
+    let username = parts.next().unwrap_or("").trim();
+    if !is_minecraft_username_candidate(username) {
+        return Some(Err(anyhow::anyhow!(
+            "invalid player stats button payload: username is missing or malformed"
+        )));
+    }
+
+    Some(Ok(PlayerStatsComponentRequest {
+        username: username.to_string(),
+        page,
+    }))
+}
+
+fn player_stats_button_label(page: activity_chart::PlayerStatsPage) -> &'static str {
+    match page {
+        activity_chart::PlayerStatsPage::GuildActivity => "1 Guild",
+        activity_chart::PlayerStatsPage::Progression => "2 Progress",
+        activity_chart::PlayerStatsPage::Collection => "3 Collection",
+        activity_chart::PlayerStatsPage::Completions => "4 PvE",
+    }
+}
+
+fn build_player_stats_components(
+    username: &str,
+    current_page: activity_chart::PlayerStatsPage,
+) -> Vec<CreateActionRow> {
+    let mut buttons = Vec::with_capacity(activity_chart::PLAYER_STATS_PAGE_COUNT);
+
+    for page_number in 1..=activity_chart::PLAYER_STATS_PAGE_COUNT {
+        let Some(page) = activity_chart::PlayerStatsPage::from_page_number(page_number) else {
+            continue;
+        };
+        buttons.push(
+            CreateButton::new(build_player_stats_component_id(username, page_number))
+                .label(player_stats_button_label(page))
+                .style(if page == current_page {
+                    ButtonStyle::Primary
+                } else {
+                    ButtonStyle::Secondary
+                })
+                .disabled(page == current_page),
+        );
+    }
+
+    vec![CreateActionRow::Buttons(buttons)]
 }
 
 fn member_has_command_access(member: &Member, required_role_id: Option<RoleId>) -> bool {
@@ -3449,35 +3666,34 @@ async fn handle_player_stats_command(
         return Ok(true);
     }
 
-    message
+    let status_message = message
         .channel_id
-        .say(
+        .send_message(
             &ctx.http,
-            format!(
+            CreateMessage::new().content(format!(
                 "Rendering player stats for `{}` (page {}/{})...",
                 request.username,
                 request.page,
                 activity_chart::PLAYER_STATS_PAGE_COUNT
-            ),
+            )),
         )
         .await?;
 
-    match send_player_stats_chart(
-        &ctx.http,
-        state,
-        message.channel_id,
-        &request.username,
-        request.page,
-    )
-    .await
-    {
-        Ok(success_message) => {
-            message.channel_id.say(&ctx.http, success_message).await?;
+    match render_player_stats_message_payload(state, &request.username, request.page).await {
+        Ok(payload) => {
+            message
+                .channel_id
+                .edit_message(&ctx.http, status_message.id, payload.into_edit_message())
+                .await?;
         }
         Err(err) => {
             message
                 .channel_id
-                .say(&ctx.http, format!("Player stats chart failed: {err}"))
+                .edit_message(
+                    &ctx.http,
+                    status_message.id,
+                    EditMessage::new().content(format!("Player stats chart failed: {err}")),
+                )
                 .await?;
         }
     }
@@ -3905,13 +4121,11 @@ async fn create_test_review_thread(
     ))
 }
 
-async fn send_player_stats_chart(
-    http: &serenity::http::Http,
+async fn render_player_stats_message_payload(
     state: &MonitorState,
-    channel_id: ChannelId,
     username: &str,
     page: usize,
-) -> Result<String> {
+) -> Result<PlayerStatsMessagePayload> {
     let Some(page) = activity_chart::PlayerStatsPage::from_page_number(page) else {
         anyhow::bail!(
             "page must be a number from 1 to {}",
@@ -3938,29 +4152,13 @@ async fn send_player_stats_chart(
         report.page_number()
     );
     let png = activity_chart::render_player_stats_page(&report)?;
-    channel_id
-        .send_message(
-            http,
-            CreateMessage::new()
-                .content(report.summary_text())
-                .add_file(CreateAttachment::bytes(png, filename))
-                .allowed_mentions(
-                    CreateAllowedMentions::new()
-                        .all_users(false)
-                        .all_roles(false)
-                        .everyone(false)
-                        .replied_user(false),
-                ),
-        )
-        .await
-        .context("failed to send player stats chart")?;
 
-    Ok(format!(
-        "Posted player stats history for `{}` (page {}/{}).",
-        username,
-        report.page_number(),
-        report.total_pages()
-    ))
+    Ok(PlayerStatsMessagePayload {
+        content: report.summary_text(),
+        filename,
+        png,
+        components: build_player_stats_components(username, report.page),
+    })
 }
 
 async fn run_check_here_preview(
@@ -4369,10 +4567,11 @@ async fn maybe_send_threshold_alert(
 #[cfg(test)]
 mod tests {
     use super::{
-        Day4ReviewLinkRow, PlayerStatsCommandRequest, ReviewThreadTestTarget,
-        build_review_reference_text, exact_name_candidates, normalized_name_candidates,
-        parse_discord_user_id_like, parse_player_stats_command, parse_test_review_thread_command,
-        resolve_recruit_since,
+        Day4ReviewLinkRow, PlayerStatsCommandRequest, PlayerStatsComponentRequest,
+        ReviewThreadTestTarget, build_player_stats_component_id, build_review_reference_text,
+        exact_name_candidates, normalized_name_candidates, parse_discord_user_id_like,
+        parse_player_stats_command, parse_player_stats_component_id,
+        parse_test_review_thread_command, resolve_recruit_since,
     };
     use chrono::TimeZone;
 
@@ -4521,5 +4720,34 @@ mod tests {
             .unwrap()
             .unwrap_err();
         assert!(error.to_string().contains("page must be a number"));
+    }
+
+    #[test]
+    fn player_stats_component_id_round_trips() {
+        let custom_id = build_player_stats_component_id("PlazmaVolt", 3);
+        let parsed = parse_player_stats_component_id(&custom_id)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            parsed,
+            PlayerStatsComponentRequest {
+                username: "PlazmaVolt".to_string(),
+                page: 3,
+            }
+        );
+    }
+
+    #[test]
+    fn player_stats_component_id_rejects_bad_payloads() {
+        let error = parse_player_stats_component_id("player-stats-page:99:PlazmaVolt")
+            .unwrap()
+            .unwrap_err();
+        assert!(error.to_string().contains("page must be a number"));
+
+        let invalid_username = parse_player_stats_component_id("player-stats-page:1:not-a-name!")
+            .unwrap()
+            .unwrap_err();
+        assert!(invalid_username.to_string().contains("invalid player stats button payload"));
     }
 }

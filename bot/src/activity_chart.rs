@@ -12,10 +12,10 @@ use imageproc::rect::Rect;
 use sqlx::PgPool;
 
 const WIDTH: u32 = 1200;
-const HEIGHT: u32 = 900;
 const HEADER_HEIGHT: i32 = 142;
 const PANEL_GAP: i32 = 24;
 const PANEL_HEIGHT: i32 = 320;
+const CANVAS_BOTTOM_PAD: i32 = 24;
 const PLOT_LEFT_PAD: i32 = 96;
 const PLOT_RIGHT_PAD: i32 = 28;
 const PLOT_TOP_PAD: i32 = 78;
@@ -179,7 +179,7 @@ impl PlayerStatsPage {
         PLAYER_STATS_PAGE_COUNT
     }
 
-    fn title(self) -> &'static str {
+    pub fn title(self) -> &'static str {
         match self {
             Self::GuildActivity => "Guild Activity",
             Self::Progression => "Progression",
@@ -264,6 +264,7 @@ pub struct PlayerStatsPageReport {
     pub generated_at: DateTime<Utc>,
     pub latest_scraped_at: Option<DateTime<Utc>>,
     pub page: PlayerStatsPage,
+    unavailable_reason: PlayerStatsUnavailableReason,
     metrics: Vec<StatsMetricReport>,
 }
 
@@ -283,26 +284,40 @@ impl PlayerStatsPageReport {
     pub fn summary_text(&self) -> String {
         let latest_scrape = self.latest_scraped_at.unwrap_or(self.generated_at);
         format!(
-            "Player stats history for `{}`\nPage: {}/{} ({})\nLatest scrape: <t:{}:R>\nUse page `{}` to view the next chart set.",
+            "Player stats history for `{}`\nPage: {}/{} ({})\nLatest scrape: <t:{}:R>\nUse the buttons below to switch pages.",
             self.display_name,
             self.page_number(),
             self.total_pages(),
             self.page.title(),
             latest_scrape.timestamp(),
-            if self.page_number() == self.total_pages() {
-                1
-            } else {
-                self.page_number() + 1
-            }
         )
     }
 
     pub fn unavailable_text(&self) -> String {
+        let reason = match self.unavailable_reason {
+            PlayerStatsUnavailableReason::TrackedPlayerMissing => {
+                "this player has not been scraped by the backend yet."
+            }
+            PlayerStatsUnavailableReason::NoSnapshotHistory => {
+                "the backend knows this player, but there are no stored snapshots yet."
+            }
+            PlayerStatsUnavailableReason::NoUsablePageHistory => {
+                "usable snapshots exist, but there is not enough tracked data for this page yet."
+            }
+        };
+
         format!(
-            "Tracked player history is unavailable for `{}` right now.\nReason: no usable snapshot history was found for the requested page.",
-            self.display_name
+            "Tracked player history is unavailable for `{}` right now.\nReason: {}",
+            self.display_name, reason
         )
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlayerStatsUnavailableReason {
+    TrackedPlayerMissing,
+    NoSnapshotHistory,
+    NoUsablePageHistory,
 }
 
 #[derive(Clone, Debug)]
@@ -477,13 +492,44 @@ pub async fn build_player_stats_page_report(
         .map(|metric| build_stats_metric_report(metric, &rows, generated_at))
         .collect();
 
+    let unavailable_reason = if rows.is_empty() {
+        if backend_activity_schema_available(db).await {
+            if backend_player_exists(db, username).await? {
+                PlayerStatsUnavailableReason::NoSnapshotHistory
+            } else {
+                PlayerStatsUnavailableReason::TrackedPlayerMissing
+            }
+        } else {
+            PlayerStatsUnavailableReason::NoSnapshotHistory
+        }
+    } else {
+        PlayerStatsUnavailableReason::NoUsablePageHistory
+    };
+
     Ok(PlayerStatsPageReport {
         display_name: sanitize_label(display_name),
         generated_at,
         latest_scraped_at,
         page,
+        unavailable_reason,
         metrics,
     })
+}
+
+async fn backend_player_exists(db: &PgPool, username: &str) -> Result<bool> {
+    sqlx::query_scalar::<_, bool>(
+        r#"
+        SELECT EXISTS(
+            SELECT 1
+            FROM players
+            WHERE lower(username) = lower($1)
+        )
+        "#,
+    )
+    .bind(username)
+    .fetch_one(db)
+    .await
+    .with_context(|| format!("failed to check backend player existence for {username}"))
 }
 
 async fn fetch_backend_activity_history(
@@ -959,7 +1005,7 @@ fn bucket_start(anchor: DateTime<Utc>, timestamp: DateTime<Utc>) -> DateTime<Utc
 
 pub fn render_combined_chart(report: &ActivityReport) -> Result<Vec<u8>> {
     let fonts = ChartFonts::load()?;
-    let mut image = RgbaImage::from_pixel(WIDTH, HEIGHT, BG);
+    let mut image = RgbaImage::from_pixel(WIDTH, panel_stack_height(2), BG);
 
     draw_header(&mut image, &fonts, report);
 
@@ -994,7 +1040,7 @@ pub fn render_combined_chart(report: &ActivityReport) -> Result<Vec<u8>> {
 
 pub fn render_player_stats_page(report: &PlayerStatsPageReport) -> Result<Vec<u8>> {
     let fonts = ChartFonts::load()?;
-    let mut image = RgbaImage::from_pixel(WIDTH, HEIGHT, BG);
+    let mut image = RgbaImage::from_pixel(WIDTH, panel_stack_height(report.metrics.len()), BG);
 
     draw_player_stats_header(&mut image, &fonts, report);
 
@@ -1128,13 +1174,8 @@ fn draw_player_stats_header(
         104,
         18.0,
         &format!(
-            "Updated {}  |  next page {}",
-            sanitize_label(&latest_scrape.format("%b %d %H:%M UTC").to_string()),
-            if report.page_number() == report.total_pages() {
-                1
-            } else {
-                report.page_number() + 1
-            }
+            "Updated {}  |  use buttons below to switch page",
+            sanitize_label(&latest_scrape.format("%b %d %H:%M UTC").to_string())
         ),
         GOLD,
         FontWeight::Bold,
@@ -1583,6 +1624,15 @@ fn normalize_zero_based_axis(value: i64) -> AxisWindow {
     }
 }
 
+fn panel_stack_height(panel_count: usize) -> u32 {
+    let panel_count = panel_count.max(1) as i32;
+    (HEADER_HEIGHT
+        + (panel_count * PANEL_HEIGHT)
+        + ((panel_count - 1) * PANEL_GAP)
+        + CANVAS_BOTTOM_PAD)
+        .max(1) as u32
+}
+
 fn normalize_tight_axis(min_value: i64, max_value: i64) -> AxisWindow {
     let (mut raw_min, mut raw_max) = if min_value == max_value {
         let pad = ((max_value.max(1) as f32) * 0.08).ceil() as i64;
@@ -1699,8 +1749,9 @@ fn format_delta_value(value: Option<i64>) -> String {
 mod tests {
     use super::{
         ActivityReport, HistoryRow, MetricPoint, MetricReport, PlayerStatsPage,
-        PlayerStatsPageReport, StatsMetricReport, bucket_cumulative_points, build_metric_report,
-        normalize_tight_axis, render_combined_chart, render_player_stats_page, select_baseline,
+        PlayerStatsPageReport, PlayerStatsUnavailableReason, StatsMetricReport,
+        bucket_cumulative_points, build_metric_report, normalize_tight_axis, panel_stack_height,
+        render_combined_chart, render_player_stats_page, select_baseline,
     };
     use chrono::{Duration, TimeZone, Utc};
 
@@ -1842,6 +1893,7 @@ mod tests {
             generated_at,
             latest_scraped_at: Some(generated_at),
             page: PlayerStatsPage::Collection,
+            unavailable_reason: PlayerStatsUnavailableReason::NoUsablePageHistory,
             metrics: vec![
                 StatsMetricReport {
                     title: "Mobs Killed",
@@ -1900,5 +1952,10 @@ mod tests {
         assert!(axis.min <= 142);
         assert!(axis.max >= 177);
         assert!(axis.span() < 100);
+    }
+
+    #[test]
+    fn panel_stack_height_matches_header_and_panels() {
+        assert_eq!(panel_stack_height(2), 830);
     }
 }
