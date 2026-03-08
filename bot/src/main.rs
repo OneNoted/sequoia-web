@@ -1958,6 +1958,93 @@ async fn hydrate_missing_raid_baselines(
     activity_db: &PgPool,
     source_guild_id: i64,
 ) -> Result<()> {
+    if backend_activity_schema_available(activity_db).await {
+        let recruit_rows: Vec<RecruitBaselineRow> = sqlx::query_as(
+            r#"
+            SELECT discord_user_id,
+                   recruit_since,
+                   wynn_username,
+                   raid_baseline_total,
+                   raid_baseline_scraped_at
+            FROM recruit_tracking_state
+            WHERE source_guild_id = $1
+              AND state = 'recruit'
+              AND recruit_since IS NOT NULL
+              AND wynn_username IS NOT NULL
+            "#,
+        )
+        .bind(source_guild_id)
+        .fetch_all(db)
+        .await?;
+
+        let checked_rows = recruit_rows.len() as i64;
+        if checked_rows == 0 {
+            tracing::info!(
+                "Guild raid baseline refresh: guild={} checked=0 refreshed=0 missing=0",
+                source_guild_id
+            );
+            return Ok(());
+        }
+
+        let mut refreshed_rows = 0i64;
+        let mut missing_rows = 0i64;
+
+        for row in recruit_rows {
+            let Some(username) = row.wynn_username.as_deref() else {
+                missing_rows += 1;
+                continue;
+            };
+
+            let Some(baseline) =
+                fetch_backend_raid_baseline(activity_db, username, row.recruit_since).await?
+            else {
+                missing_rows += 1;
+                continue;
+            };
+
+            let Some(total) = baseline.baseline_total else {
+                missing_rows += 1;
+                continue;
+            };
+
+            if row.raid_baseline_total == Some(total)
+                && row.raid_baseline_scraped_at == Some(baseline.baseline_scraped_at)
+            {
+                continue;
+            }
+
+            let result = sqlx::query(
+                r#"
+                UPDATE recruit_tracking_state
+                SET raid_baseline_total = $4,
+                    raid_baseline_scraped_at = $5,
+                    updated_at = now()
+                WHERE source_guild_id = $1
+                  AND discord_user_id = $2
+                  AND recruit_since = $3
+                "#,
+            )
+            .bind(source_guild_id)
+            .bind(row.discord_user_id)
+            .bind(row.recruit_since)
+            .bind(total)
+            .bind(baseline.baseline_scraped_at)
+            .execute(db)
+            .await?;
+
+            refreshed_rows += result.rows_affected() as i64;
+        }
+
+        tracing::info!(
+            "Guild raid baseline refresh: guild={} checked={} refreshed={} missing={}",
+            source_guild_id,
+            checked_rows,
+            refreshed_rows,
+            missing_rows
+        );
+        return Ok(());
+    }
+
     let checked_rows: i64 = sqlx::query_scalar(
         r#"
         SELECT COUNT(*)::bigint
@@ -1980,79 +2067,20 @@ async fn hydrate_missing_raid_baselines(
         return Ok(());
     }
 
-    let backfilled_rows = if backend_activity_schema_available(activity_db).await {
-        let unresolved_rows: Vec<RecruitAlertCandidateRow> = sqlx::query_as(
+    let guild_snapshot_available = table_exists(db, "public.guild_snapshot").await;
+    let player_history_available = table_exists(db, "public.player_data_history").await;
+
+    if !guild_snapshot_available && !player_history_available {
+        tracing::warn!(
+            "No backend or local activity history tables are available; guild raid baseline hydration skipped for guild={}",
+            source_guild_id
+        );
+        return Ok(());
+    }
+
+    let backfilled_rows = if guild_snapshot_available && player_history_available {
+        sqlx::query(
             r#"
-            SELECT discord_user_id,
-                   recruit_since,
-                   wynn_username,
-                   discord_display_name,
-                   NULL::bigint AS raid_completions,
-                   raid_baseline_total
-            FROM recruit_tracking_state
-            WHERE source_guild_id = $1
-              AND recruit_since IS NOT NULL
-              AND wynn_username IS NOT NULL
-              AND raid_baseline_total IS NULL
-            "#,
-        )
-        .bind(source_guild_id)
-        .fetch_all(db)
-        .await?;
-
-        let mut backfilled_rows = 0i64;
-        for row in unresolved_rows {
-            let Some(username) = row.wynn_username.as_deref() else {
-                continue;
-            };
-
-            let Some(baseline) =
-                fetch_backend_raid_baseline(activity_db, username, row.recruit_since).await?
-            else {
-                continue;
-            };
-
-            if let Some(total) = baseline.baseline_total {
-                let result = sqlx::query(
-                    r#"
-                    UPDATE recruit_tracking_state
-                    SET raid_baseline_total = $4,
-                        raid_baseline_scraped_at = $5,
-                        updated_at = now()
-                    WHERE source_guild_id = $1
-                      AND discord_user_id = $2
-                      AND recruit_since = $3
-                      AND raid_baseline_total IS NULL
-                    "#,
-                )
-                .bind(source_guild_id)
-                .bind(row.discord_user_id)
-                .bind(row.recruit_since)
-                .bind(total)
-                .bind(baseline.baseline_scraped_at)
-                .execute(db)
-                .await?;
-
-                backfilled_rows += result.rows_affected() as i64;
-            }
-        }
-
-        backfilled_rows
-    } else {
-        let guild_snapshot_available = table_exists(db, "public.guild_snapshot").await;
-        let player_history_available = table_exists(db, "public.player_data_history").await;
-
-        if !guild_snapshot_available && !player_history_available {
-            tracing::warn!(
-                "No backend or local activity history tables are available; guild raid baseline hydration skipped for guild={}",
-                source_guild_id
-            );
-            return Ok(());
-        }
-
-        if guild_snapshot_available && player_history_available {
-            sqlx::query(
-                r#"
                 WITH candidates AS (
                     SELECT t.source_guild_id
                          , t.discord_user_id
@@ -2112,15 +2140,15 @@ async fn hydrate_missing_raid_baselines(
                 WHERE t.source_guild_id = c.source_guild_id
                   AND t.discord_user_id = c.discord_user_id
                   AND t.raid_baseline_total IS NULL
-                "#,
-            )
-            .bind(source_guild_id)
-            .execute(db)
-            .await?
-            .rows_affected() as i64
-        } else if guild_snapshot_available {
-            sqlx::query(
-                r#"
+            "#,
+        )
+        .bind(source_guild_id)
+        .execute(db)
+        .await?
+        .rows_affected() as i64
+    } else if guild_snapshot_available {
+        sqlx::query(
+            r#"
                 WITH candidates AS (
                     SELECT t.source_guild_id
                          , t.discord_user_id
@@ -2164,15 +2192,15 @@ async fn hydrate_missing_raid_baselines(
                 WHERE t.source_guild_id = c.source_guild_id
                   AND t.discord_user_id = c.discord_user_id
                   AND t.raid_baseline_total IS NULL
-                "#,
-            )
-            .bind(source_guild_id)
-            .execute(db)
-            .await?
-            .rows_affected() as i64
-        } else {
-            sqlx::query(
-                r#"
+            "#,
+        )
+        .bind(source_guild_id)
+        .execute(db)
+        .await?
+        .rows_affected() as i64
+    } else {
+        sqlx::query(
+            r#"
                 WITH candidates AS (
                     SELECT t.source_guild_id
                          , t.discord_user_id
@@ -2209,13 +2237,12 @@ async fn hydrate_missing_raid_baselines(
                 WHERE t.source_guild_id = c.source_guild_id
                   AND t.discord_user_id = c.discord_user_id
                   AND t.raid_baseline_total IS NULL
-                "#,
-            )
-            .bind(source_guild_id)
-            .execute(db)
-            .await?
-            .rows_affected() as i64
-        }
+            "#,
+        )
+        .bind(source_guild_id)
+        .execute(db)
+        .await?
+        .rows_affected() as i64
     };
 
     let unresolved_rows = (checked_rows - backfilled_rows).max(0);
@@ -2247,6 +2274,15 @@ struct RecruitAlertCandidateRow {
     discord_display_name: Option<String>,
     raid_completions: Option<i64>,
     raid_baseline_total: Option<i64>,
+}
+
+#[derive(sqlx::FromRow)]
+struct RecruitBaselineRow {
+    discord_user_id: i64,
+    recruit_since: chrono::DateTime<chrono::Utc>,
+    wynn_username: Option<String>,
+    raid_baseline_total: Option<i64>,
+    raid_baseline_scraped_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[derive(sqlx::FromRow)]
