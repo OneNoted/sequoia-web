@@ -18,8 +18,8 @@ const PANEL_GAP: i32 = 24;
 const PANEL_HEIGHT: i32 = 320;
 const PLOT_LEFT_PAD: i32 = 96;
 const PLOT_RIGHT_PAD: i32 = 28;
-const PLOT_TOP_PAD: i32 = 70;
-const PLOT_BOTTOM_PAD: i32 = 54;
+const PLOT_TOP_PAD: i32 = 78;
+const PLOT_BOTTOM_PAD: i32 = 42;
 const CHART_BUCKET_HOURS: i64 = 6;
 pub const PLAYER_STATS_PAGE_COUNT: usize = 4;
 
@@ -124,6 +124,13 @@ pub struct MetricReport {
 impl MetricReport {
     fn has_chart_data(&self) -> bool {
         self.points.len() > 1
+    }
+
+    fn start_total(&self) -> Option<i64> {
+        match (self.current_total, self.since_join_total) {
+            (Some(current_total), Some(delta)) => Some((current_total - delta).max(0)),
+            _ => None,
+        }
     }
 }
 
@@ -310,6 +317,16 @@ struct StatsMetricReport {
 impl StatsMetricReport {
     fn has_chart_data(&self) -> bool {
         self.points.len() > 1
+    }
+
+    fn start_total(&self) -> Option<i64> {
+        self.points
+            .first()
+            .map(|point| point.value)
+            .or_else(|| match (self.current_total, self.change_total) {
+                (Some(current_total), Some(delta)) => Some((current_total - delta).max(0)),
+                _ => None,
+            })
     }
 }
 
@@ -1150,9 +1167,10 @@ fn draw_metric_panel(
         rect.top() + 48,
         13.0,
         &format!(
-            "Current {}  |  Since join {}",
+            "Start {}  |  End {}  |  Delta {}",
+            format_metric_value(report.start_total()),
             format_metric_value(report.current_total),
-            format_metric_value(report.since_join_total),
+            format_delta_value(report.since_join_total),
         ),
         TEXT_MUTED,
         FontWeight::Regular,
@@ -1247,7 +1265,7 @@ fn draw_metric_panel(
         image,
         fonts,
         plot_left,
-        plot_top + plot_height + 16,
+        plot_top + plot_height + 12,
         start,
         "Joined",
         GOLD,
@@ -1257,7 +1275,7 @@ fn draw_metric_panel(
         image,
         fonts,
         plot_left + (plot_width / 2),
-        plot_top + plot_height + 16,
+        plot_top + plot_height + 12,
         midpoint,
         None,
         TEXT_MUTED,
@@ -1267,7 +1285,7 @@ fn draw_metric_panel(
         image,
         fonts,
         plot_left + plot_width,
-        plot_top + plot_height + 16,
+        plot_top + plot_height + 12,
         end,
         None,
         TEXT_MUTED,
@@ -1303,9 +1321,10 @@ fn draw_stats_metric_panel(
         rect.top() + 48,
         13.0,
         &format!(
-            "Current {}  |  Change {}",
+            "Start {}  |  End {}  |  Delta {}",
+            format_metric_value(report.start_total()),
             format_metric_value(report.current_total),
-            format_metric_value(report.change_total),
+            format_delta_value(report.change_total),
         ),
         TEXT_MUTED,
         FontWeight::Regular,
@@ -1403,7 +1422,7 @@ fn draw_stats_metric_panel(
         image,
         fonts,
         plot_left,
-        plot_top + plot_height + 16,
+        plot_top + plot_height + 12,
         start,
         Some("Start"),
         GOLD,
@@ -1413,7 +1432,7 @@ fn draw_stats_metric_panel(
         image,
         fonts,
         plot_left + (plot_width / 2),
-        plot_top + plot_height + 16,
+        plot_top + plot_height + 12,
         midpoint,
         None,
         TEXT_MUTED,
@@ -1423,7 +1442,7 @@ fn draw_stats_metric_panel(
         image,
         fonts,
         plot_left + plot_width,
-        plot_top + plot_height + 16,
+        plot_top + plot_height + 12,
         generated_at,
         None,
         TEXT_MUTED,
@@ -1440,31 +1459,59 @@ fn draw_join_marker(
     let x = plot_rect.left() + 2;
     draw_filled_rect_mut(
         image,
-        Rect::at(x, plot_rect.top() + 1).of_size(3, plot_rect.height().saturating_sub(2)),
+        Rect::at(x, plot_rect.top() + 1).of_size(4, plot_rect.height().saturating_sub(2)),
         JOIN_MARKER,
     );
-
-    let label = format!(
-        "Joined {}",
-        sanitize_label(&recruit_since.format("%a %b %d %H:%M UTC").to_string())
+    draw_filled_rect_mut(image, Rect::at(x - 3, plot_rect.top() + 10).of_size(10, 10), GOLD);
+    draw_hollow_rect_mut(
+        image,
+        Rect::at(x - 4, plot_rect.top() + 9).of_size(12, 12),
+        GOLD_LIGHT,
     );
-    let label_size = 13.0;
-    let (text_width, text_height) = measure_text(fonts, FontWeight::Regular, label_size, &label);
-    let badge_width = text_width + 18;
-    let badge_height = text_height + 12;
-    let badge_rect = Rect::at(plot_rect.left() + 14, plot_rect.top() + 12)
+
+    let title = "JOINED HERE!";
+    let timestamp = sanitize_label(&recruit_since.format("%a %b %d %H:%M UTC").to_string());
+    let title_size = 13.0;
+    let detail_size = 12.0;
+    let (title_width, title_height) = measure_text(fonts, FontWeight::Bold, title_size, title);
+    let (detail_width, detail_height) =
+        measure_text(fonts, FontWeight::Regular, detail_size, &timestamp);
+    let badge_width = title_width.max(detail_width) + 20;
+    let badge_height = title_height + detail_height + 18;
+    let badge_left = plot_rect.left() + 14;
+    let badge_rect = Rect::at(badge_left, plot_rect.top() + 12)
         .of_size(badge_width as u32, badge_height as u32);
 
     draw_filled_rect_mut(image, badge_rect, PANEL_BG);
-    draw_hollow_rect_mut(image, badge_rect, GOLD_DARK);
+    draw_hollow_rect_mut(image, badge_rect, GOLD);
+    draw_line_segment_mut(
+        image,
+        ((x + 1) as f32, (plot_rect.top() + 22) as f32),
+        (
+            (x + 1) as f32,
+            (badge_rect.top() + badge_rect.height() as i32 - 2) as f32,
+        ),
+        GOLD_DARK,
+    );
     draw_text(
         image,
         fonts,
-        badge_rect.left() + 9,
-        badge_rect.top() + 6,
-        label_size,
-        &label,
+        badge_rect.left() + 10,
+        badge_rect.top() + 5,
+        title_size,
+        title,
         GOLD_LIGHT,
+        FontWeight::Bold,
+        TextAlign::Left,
+    );
+    draw_text(
+        image,
+        fonts,
+        badge_rect.left() + 10,
+        badge_rect.top() + 20,
+        detail_size,
+        &timestamp,
+        TEXT_PRIMARY,
         FontWeight::Regular,
         TextAlign::Left,
     );
@@ -1506,11 +1553,12 @@ fn normalize_y_max(value: i64) -> i64 {
     match value {
         0..=3 => 3,
         _ => {
+            let padded = ((value as f32) * 1.15).ceil() as i64;
             let mut magnitude = 1i64;
-            while magnitude * 10 < value {
+            while magnitude * 10 < padded {
                 magnitude *= 10;
             }
-            ((value + magnitude - 1) / magnitude) * magnitude
+            ((padded + magnitude - 1) / magnitude) * magnitude
         }
     }
 }
@@ -1567,6 +1615,12 @@ fn sanitize_label(value: &str) -> String {
 fn format_metric_value(value: Option<i64>) -> String {
     value
         .map(|inner| inner.to_string())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+fn format_delta_value(value: Option<i64>) -> String {
+    value
+        .map(|inner| format!("{inner:+}"))
         .unwrap_or_else(|| "unknown".to_string())
 }
 
