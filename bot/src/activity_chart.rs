@@ -330,6 +330,18 @@ impl StatsMetricReport {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AxisWindow {
+    min: i64,
+    max: i64,
+}
+
+impl AxisWindow {
+    fn span(self) -> i64 {
+        (self.max - self.min).max(1)
+    }
+}
+
 #[derive(sqlx::FromRow)]
 struct PlayerStatsHistoryRow {
     scraped_at: DateTime<Utc>,
@@ -1202,7 +1214,7 @@ fn draw_metric_panel(
     draw_hollow_rect_mut(image, plot_rect, AXIS);
     draw_join_marker(image, fonts, plot_rect, start);
 
-    let max_value = normalize_y_max(
+    let axis = normalize_zero_based_axis(
         report
             .points
             .iter()
@@ -1219,7 +1231,7 @@ fn draw_metric_panel(
             ((plot_left + plot_width) as f32, y as f32),
             GRID,
         );
-        let value = ((max_value as f32 * ratio).round()) as i64;
+        let value = (axis.min as f32 + axis.span() as f32 * ratio).round() as i64;
         draw_text(
             image,
             fonts,
@@ -1238,10 +1250,10 @@ fn draw_metric_panel(
 
     for point in &report.points {
         let x_ratio = (point.timestamp - start).num_seconds().max(0) as f32 / total_seconds;
-        let y_ratio = if max_value == 0 {
+        let y_ratio = if axis.span() == 0 {
             0.0
         } else {
-            point.value as f32 / max_value as f32
+            (point.value - axis.min) as f32 / axis.span() as f32
         };
         let x = plot_left + ((plot_width as f32 * x_ratio).round() as i32);
         let y = plot_top + plot_height - ((plot_height as f32 * y_ratio).round() as i32);
@@ -1355,14 +1367,19 @@ fn draw_stats_metric_panel(
     draw_filled_rect_mut(image, plot_rect, PLOT_BG);
     draw_hollow_rect_mut(image, plot_rect, AXIS);
 
-    let max_value = normalize_y_max(
-        report
-            .points
-            .iter()
-            .map(|point| point.value)
-            .max()
-            .unwrap_or(0),
-    );
+    let min_value = report
+        .points
+        .iter()
+        .map(|point| point.value)
+        .min()
+        .unwrap_or(0);
+    let max_value = report
+        .points
+        .iter()
+        .map(|point| point.value)
+        .max()
+        .unwrap_or(0);
+    let axis = normalize_tight_axis(min_value, max_value);
     for i in 0..=4 {
         let ratio = i as f32 / 4.0;
         let y = plot_top + plot_height - ((plot_height as f32 * ratio).round() as i32);
@@ -1372,7 +1389,7 @@ fn draw_stats_metric_panel(
             ((plot_left + plot_width) as f32, y as f32),
             GRID,
         );
-        let value = ((max_value as f32 * ratio).round()) as i64;
+        let value = (axis.min as f32 + axis.span() as f32 * ratio).round() as i64;
         draw_text(
             image,
             fonts,
@@ -1396,10 +1413,10 @@ fn draw_stats_metric_panel(
 
     for point in &report.points {
         let x_ratio = (point.timestamp - start).num_seconds().max(0) as f32 / total_seconds;
-        let y_ratio = if max_value == 0 {
+        let y_ratio = if axis.span() == 0 {
             0.0
         } else {
-            point.value as f32 / max_value as f32
+            (point.value - axis.min) as f32 / axis.span() as f32
         };
         let x = plot_left + ((plot_width as f32 * x_ratio).round() as i32);
         let y = plot_top + plot_height - ((plot_height as f32 * y_ratio).round() as i32);
@@ -1549,18 +1566,72 @@ fn draw_time_label(
     );
 }
 
-fn normalize_y_max(value: i64) -> i64 {
-    match value {
-        0..=3 => 3,
-        _ => {
-            let padded = ((value as f32) * 1.15).ceil() as i64;
-            let mut magnitude = 1i64;
-            while magnitude * 10 < padded {
-                magnitude *= 10;
+fn normalize_zero_based_axis(value: i64) -> AxisWindow {
+    AxisWindow {
+        min: 0,
+        max: match value {
+            0..=3 => 3,
+            _ => {
+                let padded = ((value as f32) * 1.15).ceil() as i64;
+                let mut magnitude = 1i64;
+                while magnitude * 10 < padded {
+                    magnitude *= 10;
+                }
+                ((padded + magnitude - 1) / magnitude) * magnitude
             }
-            ((padded + magnitude - 1) / magnitude) * magnitude
-        }
+        },
     }
+}
+
+fn normalize_tight_axis(min_value: i64, max_value: i64) -> AxisWindow {
+    let (mut raw_min, mut raw_max) = if min_value == max_value {
+        let pad = ((max_value.max(1) as f32) * 0.08).ceil() as i64;
+        let pad = pad.max(2);
+        (min_value.saturating_sub((pad / 2).max(1)), max_value + pad)
+    } else {
+        let spread = (max_value - min_value).max(1);
+        let lower_pad = ((spread as f32) * 0.06).ceil() as i64;
+        let upper_pad = ((spread as f32) * 0.18).ceil() as i64;
+        (
+            min_value.saturating_sub(lower_pad.max(1)),
+            max_value + upper_pad.max(1),
+        )
+    };
+
+    raw_min = raw_min.max(0);
+    raw_max = raw_max.max(raw_min + 1);
+
+    let step = nice_axis_step(raw_max - raw_min);
+    let min = (raw_min / step) * step;
+    let max = ((raw_max + step - 1) / step) * step;
+
+    AxisWindow {
+        min,
+        max: max.max(min + 1),
+    }
+}
+
+fn nice_axis_step(span: i64) -> i64 {
+    let target = (span.max(1) as f64) / 4.0;
+    if target <= 1.0 {
+        return 1;
+    }
+
+    let magnitude = 10f64.powf(target.log10().floor());
+    let normalized = target / magnitude;
+    let nice = if normalized <= 1.0 {
+        1.0
+    } else if normalized <= 2.0 {
+        2.0
+    } else if normalized <= 2.5 {
+        2.5
+    } else if normalized <= 5.0 {
+        5.0
+    } else {
+        10.0
+    };
+
+    (nice * magnitude).round() as i64
 }
 
 fn measure_text(
@@ -1629,7 +1700,7 @@ mod tests {
     use super::{
         ActivityReport, HistoryRow, MetricPoint, MetricReport, PlayerStatsPage,
         PlayerStatsPageReport, StatsMetricReport, bucket_cumulative_points, build_metric_report,
-        render_combined_chart, render_player_stats_page, select_baseline,
+        normalize_tight_axis, render_combined_chart, render_player_stats_page, select_baseline,
     };
     use chrono::{Duration, TimeZone, Utc};
 
@@ -1819,5 +1890,15 @@ mod tests {
 
         assert!(png.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]));
         assert!(png.len() > 32);
+    }
+
+    #[test]
+    fn normalize_tight_axis_avoids_zero_for_high_absolute_totals() {
+        let axis = normalize_tight_axis(142, 177);
+
+        assert!(axis.min > 0);
+        assert!(axis.min <= 142);
+        assert!(axis.max >= 177);
+        assert!(axis.span() < 100);
     }
 }
