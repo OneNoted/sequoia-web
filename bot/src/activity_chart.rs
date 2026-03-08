@@ -1,34 +1,81 @@
 use std::collections::BTreeMap;
 use std::io::Cursor;
 
+use ab_glyph::{FontArc, PxScale};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Utc};
-use font8x8::{BASIC_FONTS, UnicodeFonts};
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
-use imageproc::drawing::{draw_filled_rect_mut, draw_hollow_rect_mut, draw_line_segment_mut};
+use imageproc::drawing::{
+    draw_filled_rect_mut, draw_hollow_rect_mut, draw_line_segment_mut, draw_text_mut, text_size,
+};
 use imageproc::rect::Rect;
 use sqlx::PgPool;
 
 const WIDTH: u32 = 1200;
 const HEIGHT: u32 = 900;
-const HEADER_HEIGHT: i32 = 130;
+const HEADER_HEIGHT: i32 = 142;
 const PANEL_GAP: i32 = 24;
 const PANEL_HEIGHT: i32 = 320;
-const PLOT_LEFT_PAD: i32 = 84;
-const PLOT_RIGHT_PAD: i32 = 24;
-const PLOT_TOP_PAD: i32 = 58;
-const PLOT_BOTTOM_PAD: i32 = 48;
+const PLOT_LEFT_PAD: i32 = 96;
+const PLOT_RIGHT_PAD: i32 = 28;
+const PLOT_TOP_PAD: i32 = 70;
+const PLOT_BOTTOM_PAD: i32 = 54;
 const CHART_BUCKET_HOURS: i64 = 6;
 
-const BG: Rgba<u8> = Rgba([8, 12, 22, 255]);
-const PANEL_BG: Rgba<u8> = Rgba([16, 24, 39, 255]);
-const PANEL_BORDER: Rgba<u8> = Rgba([61, 92, 148, 255]);
-const GRID: Rgba<u8> = Rgba([55, 78, 116, 255]);
-const TEXT_PRIMARY: Rgba<u8> = Rgba([236, 242, 255, 255]);
-const TEXT_MUTED: Rgba<u8> = Rgba([152, 170, 204, 255]);
-const RAID_LINE: Rgba<u8> = Rgba([122, 217, 255, 255]);
-const WAR_LINE: Rgba<u8> = Rgba([255, 166, 102, 255]);
-const AXIS: Rgba<u8> = Rgba([87, 122, 186, 255]);
+const FONT_REGULAR: &[u8] = include_bytes!("../../public/fonts/minecraft-regular.otf");
+const FONT_BOLD: &[u8] = include_bytes!("../../public/fonts/minecraft-bold.otf");
+
+const BG: Rgba<u8> = Rgba([12, 14, 23, 255]);
+const PANEL_BG: Rgba<u8> = Rgba([19, 22, 31, 255]);
+const PLOT_BG: Rgba<u8> = Rgba([26, 29, 42, 255]);
+const PANEL_BORDER: Rgba<u8> = Rgba([40, 44, 62, 255]);
+const GRID: Rgba<u8> = Rgba([40, 44, 62, 255]);
+const AXIS: Rgba<u8> = Rgba([58, 63, 92, 255]);
+const TEXT_PRIMARY: Rgba<u8> = Rgba([226, 224, 216, 255]);
+const TEXT_MUTED: Rgba<u8> = Rgba([154, 149, 144, 255]);
+const GOLD_LIGHT: Rgba<u8> = Rgba([255, 217, 102, 255]);
+const GOLD: Rgba<u8> = Rgba([245, 197, 66, 255]);
+const GOLD_DARK: Rgba<u8> = Rgba([196, 154, 42, 255]);
+const SHADOW: Rgba<u8> = Rgba([9, 10, 16, 255]);
+const RAID_LINE: Rgba<u8> = GOLD_LIGHT;
+const WAR_LINE: Rgba<u8> = GOLD_DARK;
+const JOIN_MARKER: Rgba<u8> = GOLD;
+
+#[derive(Clone, Copy)]
+enum FontWeight {
+    Regular,
+    Bold,
+}
+
+#[derive(Clone, Copy)]
+enum TextAlign {
+    Left,
+    Center,
+    Right,
+}
+
+struct ChartFonts {
+    regular: FontArc,
+    bold: FontArc,
+}
+
+impl ChartFonts {
+    fn load() -> Result<Self> {
+        Ok(Self {
+            regular: FontArc::try_from_slice(FONT_REGULAR)
+                .context("failed to parse regular Minecraft font")?,
+            bold: FontArc::try_from_slice(FONT_BOLD)
+                .context("failed to parse bold Minecraft font")?,
+        })
+    }
+
+    fn font(&self, weight: FontWeight) -> &FontArc {
+        match weight {
+            FontWeight::Regular => &self.regular,
+            FontWeight::Bold => &self.bold,
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct ActivityReport {
@@ -441,13 +488,15 @@ fn bucket_start(anchor: DateTime<Utc>, timestamp: DateTime<Utc>) -> DateTime<Utc
 }
 
 pub fn render_combined_chart(report: &ActivityReport) -> Result<Vec<u8>> {
+    let fonts = ChartFonts::load()?;
     let mut image = RgbaImage::from_pixel(WIDTH, HEIGHT, BG);
 
-    draw_header(&mut image, report);
+    draw_header(&mut image, &fonts, report);
 
     let first_panel_y = HEADER_HEIGHT;
     draw_metric_panel(
         &mut image,
+        &fonts,
         Rect::at(24, first_panel_y).of_size(WIDTH - 48, PANEL_HEIGHT as u32),
         &report.raids,
         report.recruit_since,
@@ -456,6 +505,7 @@ pub fn render_combined_chart(report: &ActivityReport) -> Result<Vec<u8>> {
     );
     draw_metric_panel(
         &mut image,
+        &fonts,
         Rect::at(24, first_panel_y + PANEL_HEIGHT + PANEL_GAP)
             .of_size(WIDTH - 48, PANEL_HEIGHT as u32),
         &report.wars,
@@ -472,58 +522,78 @@ pub fn render_combined_chart(report: &ActivityReport) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn draw_header(image: &mut RgbaImage, report: &ActivityReport) {
+fn draw_header(image: &mut RgbaImage, fonts: &ChartFonts, report: &ActivityReport) {
     let latest_scrape = report.latest_scraped_at.unwrap_or(report.generated_at);
     draw_text(
         image,
+        fonts,
         36,
-        28,
-        3,
+        26,
+        38.0,
         "Recruit Activity Since Join",
-        TEXT_PRIMARY,
+        GOLD_LIGHT,
+        FontWeight::Bold,
+        TextAlign::Left,
     );
     draw_text(
         image,
+        fonts,
         36,
-        68,
-        2,
+        72,
+        16.0,
         &format!(
-            "{} | joined {} | updated {}",
+            "{}  |  joined {}  |  updated {}",
             report.display_name,
             sanitize_label(&report.recruit_since.format("%b %d %H:%M UTC").to_string()),
             sanitize_label(&latest_scrape.format("%b %d %H:%M UTC").to_string()),
         ),
-        TEXT_MUTED,
+        TEXT_PRIMARY,
+        FontWeight::Regular,
+        TextAlign::Left,
     );
 
     draw_text(
         image,
+        fonts,
         36,
-        102,
-        2,
+        104,
+        18.0,
         &format!(
-            "Raids: {} total / {} since join",
+            "Raids  {} total / {} since join",
             format_metric_value(report.raids.current_total),
             format_metric_value(report.raids.since_join_total),
         ),
         RAID_LINE,
+        FontWeight::Bold,
+        TextAlign::Left,
     );
     draw_text(
         image,
-        620,
-        102,
-        2,
+        fonts,
+        WIDTH as i32 - 36,
+        104,
+        18.0,
         &format!(
-            "Wars: {} total / {} since join",
+            "Wars  {} total / {} since join",
             format_metric_value(report.wars.current_total),
             format_metric_value(report.wars.since_join_total),
         ),
         WAR_LINE,
+        FontWeight::Bold,
+        TextAlign::Right,
+    );
+
+    draw_line_segment_mut(
+        image,
+        (36.0, 132.0),
+        ((WIDTH as i32 - 36) as f32, 132.0),
+        GOLD_DARK,
     );
 }
 
 fn draw_metric_panel(
     image: &mut RgbaImage,
+    fonts: &ChartFonts,
     rect: Rect,
     report: &MetricReport,
     start: DateTime<Utc>,
@@ -535,33 +605,42 @@ fn draw_metric_panel(
 
     draw_text(
         image,
+        fonts,
         rect.left() + 20,
         rect.top() + 18,
-        2,
+        24.0,
         report.title,
-        TEXT_PRIMARY,
+        GOLD,
+        FontWeight::Bold,
+        TextAlign::Left,
     );
     draw_text(
         image,
+        fonts,
         rect.left() + 20,
-        rect.top() + 42,
-        1,
+        rect.top() + 48,
+        13.0,
         &format!(
-            "current {} | since join {}",
+            "Current {}  |  Since join {}",
             format_metric_value(report.current_total),
             format_metric_value(report.since_join_total),
         ),
         TEXT_MUTED,
+        FontWeight::Regular,
+        TextAlign::Left,
     );
 
     if report.points.is_empty() {
         draw_text(
             image,
+            fonts,
             rect.left() + 20,
             rect.top() + 110,
-            2,
+            18.0,
             "No tracked history available",
             TEXT_MUTED,
+            FontWeight::Regular,
+            TextAlign::Left,
         );
         return;
     }
@@ -572,8 +651,9 @@ fn draw_metric_panel(
     let plot_height = rect.height() as i32 - PLOT_TOP_PAD - PLOT_BOTTOM_PAD;
     let plot_rect = Rect::at(plot_left, plot_top).of_size(plot_width as u32, plot_height as u32);
 
-    draw_filled_rect_mut(image, plot_rect, Rgba([12, 19, 31, 255]));
+    draw_filled_rect_mut(image, plot_rect, PLOT_BG);
     draw_hollow_rect_mut(image, plot_rect, AXIS);
+    draw_join_marker(image, fonts, plot_rect, start);
 
     let max_value = normalize_y_max(
         report
@@ -595,11 +675,14 @@ fn draw_metric_panel(
         let value = ((max_value as f32 * ratio).round()) as i64;
         draw_text(
             image,
+            fonts,
             rect.left() + 16,
-            y - 4,
-            1,
+            y - 9,
+            13.0,
             &value.to_string(),
             TEXT_MUTED,
+            FontWeight::Regular,
+            TextAlign::Left,
         );
     }
 
@@ -631,24 +714,107 @@ fn draw_metric_panel(
     }
 
     let midpoint = start + Duration::seconds((end - start).num_seconds() / 2);
-    draw_time_label(image, plot_left, plot_top + plot_height + 14, start);
     draw_time_label(
         image,
-        plot_left + (plot_width / 2) - 36,
-        plot_top + plot_height + 14,
-        midpoint,
+        fonts,
+        plot_left,
+        plot_top + plot_height + 16,
+        start,
+        "Joined",
+        GOLD,
+        TextAlign::Left,
     );
     draw_time_label(
         image,
-        plot_left + plot_width - 72,
-        plot_top + plot_height + 14,
+        fonts,
+        plot_left + (plot_width / 2),
+        plot_top + plot_height + 16,
+        midpoint,
+        None,
+        TEXT_MUTED,
+        TextAlign::Center,
+    );
+    draw_time_label(
+        image,
+        fonts,
+        plot_left + plot_width,
+        plot_top + plot_height + 16,
         end,
+        None,
+        TEXT_MUTED,
+        TextAlign::Right,
     );
 }
 
-fn draw_time_label(image: &mut RgbaImage, x: i32, y: i32, timestamp: DateTime<Utc>) {
-    let label = sanitize_label(&timestamp.format("%b %d %H:%M").to_string());
-    draw_text(image, x, y, 1, &label, TEXT_MUTED);
+fn draw_join_marker(
+    image: &mut RgbaImage,
+    fonts: &ChartFonts,
+    plot_rect: Rect,
+    recruit_since: DateTime<Utc>,
+) {
+    let x = plot_rect.left() + 2;
+    draw_filled_rect_mut(
+        image,
+        Rect::at(x, plot_rect.top() + 1).of_size(3, plot_rect.height().saturating_sub(2)),
+        JOIN_MARKER,
+    );
+
+    let label = format!(
+        "Joined {}",
+        sanitize_label(&recruit_since.format("%a %b %d %H:%M UTC").to_string())
+    );
+    let label_size = 13.0;
+    let (text_width, text_height) = measure_text(fonts, FontWeight::Regular, label_size, &label);
+    let badge_width = text_width + 18;
+    let badge_height = text_height + 12;
+    let badge_rect = Rect::at(plot_rect.left() + 14, plot_rect.top() + 12)
+        .of_size(badge_width as u32, badge_height as u32);
+
+    draw_filled_rect_mut(image, badge_rect, PANEL_BG);
+    draw_hollow_rect_mut(image, badge_rect, GOLD_DARK);
+    draw_text(
+        image,
+        fonts,
+        badge_rect.left() + 9,
+        badge_rect.top() + 6,
+        label_size,
+        &label,
+        GOLD_LIGHT,
+        FontWeight::Regular,
+        TextAlign::Left,
+    );
+}
+
+fn draw_time_label(
+    image: &mut RgbaImage,
+    fonts: &ChartFonts,
+    x: i32,
+    y: i32,
+    timestamp: DateTime<Utc>,
+    prefix: impl Into<Option<&'static str>>,
+    color: Rgba<u8>,
+    align: TextAlign,
+) {
+    let prefix = prefix.into();
+    let label = match prefix {
+        Some(prefix) => format!(
+            "{} {}",
+            prefix,
+            sanitize_label(&timestamp.format("%b %d %H:%M").to_string())
+        ),
+        None => sanitize_label(&timestamp.format("%b %d %H:%M").to_string()),
+    };
+    draw_text(
+        image,
+        fonts,
+        x,
+        y,
+        13.0,
+        &label,
+        color,
+        FontWeight::Regular,
+        align,
+    );
 }
 
 fn normalize_y_max(value: i64) -> i64 {
@@ -664,38 +830,42 @@ fn normalize_y_max(value: i64) -> i64 {
     }
 }
 
-fn draw_text(image: &mut RgbaImage, x: i32, y: i32, scale: i32, text: &str, color: Rgba<u8>) {
-    let mut cursor_x = x;
-    for ch in sanitize_label(text).chars() {
-        let glyph = BASIC_FONTS
-            .get(ch)
-            .or_else(|| BASIC_FONTS.get('?'))
-            .unwrap_or([0; 8]);
+fn measure_text(
+    fonts: &ChartFonts,
+    weight: FontWeight,
+    size: f32,
+    text: &str,
+) -> (i32, i32) {
+    let font = fonts.font(weight);
+    let (width, height) = text_size(PxScale::from(size), font, &sanitize_label(text));
+    (width as i32, height as i32)
+}
 
-        for (row_index, row) in glyph.iter().enumerate() {
-            for col in 0..8 {
-                if row & (1 << col) == 0 {
-                    continue;
-                }
+fn draw_text(
+    image: &mut RgbaImage,
+    fonts: &ChartFonts,
+    x: i32,
+    y: i32,
+    size: f32,
+    text: &str,
+    color: Rgba<u8>,
+    weight: FontWeight,
+    align: TextAlign,
+) {
+    let sanitized = sanitize_label(text);
+    let font = fonts.font(weight);
+    let scale = PxScale::from(size);
+    let (width, _) = text_size(scale, font, &sanitized);
+    let draw_x = match align {
+        TextAlign::Left => x,
+        TextAlign::Center => x - (width as i32 / 2),
+        TextAlign::Right => x - width as i32,
+    };
+    let shadow_x = draw_x + 2;
+    let shadow_y = y + 2;
 
-                for dy in 0..scale {
-                    for dx in 0..scale {
-                        let px = cursor_x + (col * scale) + dx;
-                        let py = y + (row_index as i32 * scale) + dy;
-                        if px >= 0
-                            && py >= 0
-                            && (px as u32) < image.width()
-                            && (py as u32) < image.height()
-                        {
-                            image.put_pixel(px as u32, py as u32, color);
-                        }
-                    }
-                }
-            }
-        }
-
-        cursor_x += 8 * scale + scale;
-    }
+    draw_text_mut(image, SHADOW, shadow_x, shadow_y, scale, font, &sanitized);
+    draw_text_mut(image, color, draw_x, y, scale, font, &sanitized);
 }
 
 fn sanitize_label(value: &str) -> String {
@@ -717,7 +887,10 @@ fn format_metric_value(value: Option<i64>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{HistoryRow, bucket_cumulative_points, build_metric_report, select_baseline};
+    use super::{
+        ActivityReport, HistoryRow, MetricPoint, MetricReport, bucket_cumulative_points,
+        build_metric_report, render_combined_chart, select_baseline,
+    };
     use chrono::{Duration, TimeZone, Utc};
 
     fn row(hours: i64, raids: Option<i64>, wars: Option<i64>) -> HistoryRow {
@@ -792,5 +965,60 @@ mod tests {
 
         assert_eq!(report.current_total, Some(14));
         assert_eq!(report.since_join_total, Some(4));
+    }
+
+    #[test]
+    fn render_combined_chart_emits_png_bytes() {
+        let recruit_since = Utc.with_ymd_and_hms(2026, 3, 2, 0, 0, 0).unwrap();
+        let generated_at = recruit_since + Duration::hours(12);
+        let report = ActivityReport {
+            display_name: "PlazmaVolt".to_string(),
+            recruit_since,
+            generated_at,
+            latest_scraped_at: Some(generated_at),
+            raids: MetricReport {
+                title: "Guild Raids Since Join",
+                current_total: Some(18),
+                since_join_total: Some(8),
+                points: vec![
+                    MetricPoint {
+                        timestamp: recruit_since,
+                        value: 0,
+                    },
+                    MetricPoint {
+                        timestamp: recruit_since + Duration::hours(6),
+                        value: 3,
+                    },
+                    MetricPoint {
+                        timestamp: generated_at,
+                        value: 8,
+                    },
+                ],
+            },
+            wars: MetricReport {
+                title: "Wars Since Join",
+                current_total: Some(426),
+                since_join_total: Some(2),
+                points: vec![
+                    MetricPoint {
+                        timestamp: recruit_since,
+                        value: 0,
+                    },
+                    MetricPoint {
+                        timestamp: recruit_since + Duration::hours(6),
+                        value: 1,
+                    },
+                    MetricPoint {
+                        timestamp: generated_at,
+                        value: 2,
+                    },
+                ],
+            },
+        };
+
+        let png = render_combined_chart(&report).expect("chart should render");
+
+        assert!(png.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]));
+        assert!(png.len() > 32);
     }
 }

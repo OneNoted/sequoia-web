@@ -9,9 +9,9 @@ path = "src/main.rs"
 
 [dependencies]
 sequoia-home-shared = { path = "../shared" }
+ab_glyph = "0.2"
 anyhow = "1"
 chrono = { version = "0.4", features = ["clock"] }
-font8x8 = "0.3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 imageproc = "0.25"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
