@@ -21,6 +21,7 @@ const PLOT_RIGHT_PAD: i32 = 28;
 const PLOT_TOP_PAD: i32 = 70;
 const PLOT_BOTTOM_PAD: i32 = 54;
 const CHART_BUCKET_HOURS: i64 = 6;
+pub const PLAYER_STATS_PAGE_COUNT: usize = 4;
 
 const FONT_REGULAR: &[u8] = include_bytes!("../../public/fonts/minecraft-regular.otf");
 const FONT_BOLD: &[u8] = include_bytes!("../../public/fonts/minecraft-bold.otf");
@@ -139,6 +140,192 @@ struct HistoryRow {
     wars_total: Option<i64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerStatsPage {
+    GuildActivity,
+    Progression,
+    Collection,
+    Completions,
+}
+
+impl PlayerStatsPage {
+    pub fn from_page_number(page: usize) -> Option<Self> {
+        match page {
+            1 => Some(Self::GuildActivity),
+            2 => Some(Self::Progression),
+            3 => Some(Self::Collection),
+            4 => Some(Self::Completions),
+            _ => None,
+        }
+    }
+
+    pub fn page_number(self) -> usize {
+        match self {
+            Self::GuildActivity => 1,
+            Self::Progression => 2,
+            Self::Collection => 3,
+            Self::Completions => 4,
+        }
+    }
+
+    pub fn total_pages(self) -> usize {
+        PLAYER_STATS_PAGE_COUNT
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::GuildActivity => "Guild Activity",
+            Self::Progression => "Progression",
+            Self::Collection => "Collection",
+            Self::Completions => "PvE Completions",
+        }
+    }
+
+    fn metrics(self) -> [PlayerStatsMetricKind; 2] {
+        match self {
+            Self::GuildActivity => [PlayerStatsMetricKind::GuildRaids, PlayerStatsMetricKind::Wars],
+            Self::Progression => [
+                PlayerStatsMetricKind::TotalLevel,
+                PlayerStatsMetricKind::QuestsCompleted,
+            ],
+            Self::Collection => [
+                PlayerStatsMetricKind::MobsKilled,
+                PlayerStatsMetricKind::ChestsFound,
+            ],
+            Self::Completions => [
+                PlayerStatsMetricKind::RaidsCompleted,
+                PlayerStatsMetricKind::DungeonsCompleted,
+            ],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum PlayerStatsMetricKind {
+    GuildRaids,
+    Wars,
+    TotalLevel,
+    QuestsCompleted,
+    MobsKilled,
+    ChestsFound,
+    RaidsCompleted,
+    DungeonsCompleted,
+}
+
+impl PlayerStatsMetricKind {
+    fn title(self) -> &'static str {
+        match self {
+            Self::GuildRaids => "Guild Raids",
+            Self::Wars => "Wars",
+            Self::TotalLevel => "Total Level",
+            Self::QuestsCompleted => "Quests Completed",
+            Self::MobsKilled => "Mobs Killed",
+            Self::ChestsFound => "Chests Found",
+            Self::RaidsCompleted => "Raids Completed",
+            Self::DungeonsCompleted => "Dungeons Completed",
+        }
+    }
+
+    fn color(self) -> Rgba<u8> {
+        match self {
+            Self::GuildRaids | Self::TotalLevel | Self::MobsKilled | Self::RaidsCompleted => {
+                GOLD_LIGHT
+            }
+            Self::Wars | Self::QuestsCompleted | Self::ChestsFound | Self::DungeonsCompleted => {
+                GOLD_DARK
+            }
+        }
+    }
+
+    fn select(self, row: &PlayerStatsHistoryRow) -> Option<i64> {
+        match self {
+            Self::GuildRaids => row.guild_raid_total,
+            Self::Wars => row.wars_total,
+            Self::TotalLevel => row.total_level,
+            Self::QuestsCompleted => row.quests_completed,
+            Self::MobsKilled => row.mobs_killed,
+            Self::ChestsFound => row.chests_found,
+            Self::RaidsCompleted => row.raids_total,
+            Self::DungeonsCompleted => row.dungeons_total,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PlayerStatsPageReport {
+    pub display_name: String,
+    pub generated_at: DateTime<Utc>,
+    pub latest_scraped_at: Option<DateTime<Utc>>,
+    pub page: PlayerStatsPage,
+    metrics: Vec<StatsMetricReport>,
+}
+
+impl PlayerStatsPageReport {
+    pub fn page_number(&self) -> usize {
+        self.page.page_number()
+    }
+
+    pub fn total_pages(&self) -> usize {
+        self.page.total_pages()
+    }
+
+    pub fn has_any_chart_data(&self) -> bool {
+        self.metrics.iter().any(StatsMetricReport::has_chart_data)
+    }
+
+    pub fn summary_text(&self) -> String {
+        let latest_scrape = self.latest_scraped_at.unwrap_or(self.generated_at);
+        format!(
+            "Player stats history for `{}`\nPage: {}/{} ({})\nLatest scrape: <t:{}:R>\nUse page `{}` to view the next chart set.",
+            self.display_name,
+            self.page_number(),
+            self.total_pages(),
+            self.page.title(),
+            latest_scrape.timestamp(),
+            if self.page_number() == self.total_pages() {
+                1
+            } else {
+                self.page_number() + 1
+            }
+        )
+    }
+
+    pub fn unavailable_text(&self) -> String {
+        format!(
+            "Tracked player history is unavailable for `{}` right now.\nReason: no usable snapshot history was found for the requested page.",
+            self.display_name
+        )
+    }
+}
+
+#[derive(Clone, Debug)]
+struct StatsMetricReport {
+    title: &'static str,
+    current_total: Option<i64>,
+    change_total: Option<i64>,
+    points: Vec<MetricPoint>,
+    color: Rgba<u8>,
+}
+
+impl StatsMetricReport {
+    fn has_chart_data(&self) -> bool {
+        self.points.len() > 1
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct PlayerStatsHistoryRow {
+    scraped_at: DateTime<Utc>,
+    guild_raid_total: Option<i64>,
+    wars_total: Option<i64>,
+    total_level: Option<i64>,
+    mobs_killed: Option<i64>,
+    chests_found: Option<i64>,
+    dungeons_total: Option<i64>,
+    raids_total: Option<i64>,
+    quests_completed: Option<i64>,
+}
+
 async fn table_exists(db: &PgPool, table_name: &str) -> bool {
     sqlx::query_scalar("SELECT COALESCE(to_regclass($1) IS NOT NULL, false)")
         .bind(table_name)
@@ -242,6 +429,31 @@ pub async fn build_activity_report(
             &war_rows,
             |row| row.wars_total,
         ),
+    })
+}
+
+pub async fn build_player_stats_page_report(
+    db: &PgPool,
+    username: &str,
+    display_name: &str,
+    generated_at: DateTime<Utc>,
+    page: PlayerStatsPage,
+) -> Result<PlayerStatsPageReport> {
+    let rows = fetch_player_stats_history(db, username, generated_at).await?;
+    let latest_scraped_at = rows.last().map(|row| row.scraped_at);
+
+    let metrics = page
+        .metrics()
+        .into_iter()
+        .map(|metric| build_stats_metric_report(metric, &rows, generated_at))
+        .collect();
+
+    Ok(PlayerStatsPageReport {
+        display_name: sanitize_label(display_name),
+        generated_at,
+        latest_scraped_at,
+        page,
+        metrics,
     })
 }
 
@@ -363,6 +575,235 @@ async fn fetch_guild_raid_history(
     })?;
 
     Ok(player_rows)
+}
+
+async fn fetch_player_stats_history(
+    db: &PgPool,
+    username: &str,
+    generated_at: DateTime<Utc>,
+) -> Result<Vec<PlayerStatsHistoryRow>> {
+    if backend_activity_schema_available(db).await {
+        let query = if backend_graid_breakdown_available(db).await {
+            r#"
+            SELECT ps.created_at AS scraped_at,
+                   COALESCE(SUM(psgr.total_count)::bigint, gd.guild_raids::bigint) AS guild_raid_total,
+                   gd.wars::bigint AS wars_total,
+                   gd.total_level::bigint AS total_level,
+                   gd.mobs_killed::bigint AS mobs_killed,
+                   gd.chests_found::bigint AS chests_found,
+                   gd.dungeons_total::bigint AS dungeons_total,
+                   gd.raids_total::bigint AS raids_total,
+                   gd.completed_quests::bigint AS quests_completed
+            FROM players p
+            JOIN player_snapshots ps
+              ON ps.player_uuid = p.uuid
+            LEFT JOIN global_data gd
+              ON gd.player_snapshot_id = ps.id
+            LEFT JOIN player_snapshot_guild_raids psgr
+              ON psgr.player_snapshot_id = ps.id
+            WHERE lower(p.username) = lower($1)
+              AND ps.created_at <= $2
+            GROUP BY ps.id,
+                     ps.created_at,
+                     gd.guild_raids,
+                     gd.wars,
+                     gd.total_level,
+                     gd.mobs_killed,
+                     gd.chests_found,
+                     gd.dungeons_total,
+                     gd.raids_total,
+                     gd.completed_quests
+            ORDER BY ps.created_at ASC, ps.id ASC
+            "#
+        } else {
+            r#"
+            SELECT ps.created_at AS scraped_at,
+                   gd.guild_raids::bigint AS guild_raid_total,
+                   gd.wars::bigint AS wars_total,
+                   gd.total_level::bigint AS total_level,
+                   gd.mobs_killed::bigint AS mobs_killed,
+                   gd.chests_found::bigint AS chests_found,
+                   gd.dungeons_total::bigint AS dungeons_total,
+                   gd.raids_total::bigint AS raids_total,
+                   gd.completed_quests::bigint AS quests_completed
+            FROM players p
+            JOIN player_snapshots ps
+              ON ps.player_uuid = p.uuid
+            LEFT JOIN global_data gd
+              ON gd.player_snapshot_id = ps.id
+            WHERE lower(p.username) = lower($1)
+              AND ps.created_at <= $2
+            ORDER BY ps.created_at ASC, ps.id ASC
+            "#
+        };
+
+        return sqlx::query_as(query)
+            .bind(username)
+            .bind(generated_at)
+            .fetch_all(db)
+            .await
+            .with_context(|| format!("failed to fetch player stats history for {username}"));
+    }
+
+    if !table_exists(db, "public.player_data_history").await {
+        return Ok(Vec::new());
+    }
+
+    sqlx::query_as(
+        r#"
+        SELECT scraped_at,
+               CASE
+                   WHEN jsonb_typeof(global_data->'guildRaids'->'total') = 'number'
+                       THEN (global_data->'guildRaids'->>'total')::bigint
+                   ELSE NULL
+               END AS guild_raid_total,
+               CASE
+                   WHEN jsonb_typeof(global_data->'wars') = 'number'
+                       THEN (global_data->>'wars')::bigint
+                   ELSE NULL
+               END AS wars_total,
+               CASE
+                   WHEN jsonb_typeof(global_data->'totalLevel') = 'number'
+                       THEN (global_data->>'totalLevel')::bigint
+                   WHEN jsonb_typeof(global_data->'total_level') = 'number'
+                       THEN (global_data->>'total_level')::bigint
+                   ELSE NULL
+               END AS total_level,
+               CASE
+                   WHEN jsonb_typeof(global_data->'mobsKilled') = 'number'
+                       THEN (global_data->>'mobsKilled')::bigint
+                   WHEN jsonb_typeof(global_data->'mobs_killed') = 'number'
+                       THEN (global_data->>'mobs_killed')::bigint
+                   WHEN jsonb_typeof(global_data->'killedMobs') = 'number'
+                       THEN (global_data->>'killedMobs')::bigint
+                   ELSE NULL
+               END AS mobs_killed,
+               CASE
+                   WHEN jsonb_typeof(global_data->'chestsFound') = 'number'
+                       THEN (global_data->>'chestsFound')::bigint
+                   WHEN jsonb_typeof(global_data->'chests_found') = 'number'
+                       THEN (global_data->>'chests_found')::bigint
+                   ELSE NULL
+               END AS chests_found,
+               CASE
+                   WHEN jsonb_typeof(global_data->'dungeons'->'total') = 'number'
+                       THEN (global_data->'dungeons'->>'total')::bigint
+                   ELSE NULL
+               END AS dungeons_total,
+               CASE
+                   WHEN jsonb_typeof(global_data->'raids'->'total') = 'number'
+                       THEN (global_data->'raids'->>'total')::bigint
+                   ELSE NULL
+               END AS raids_total,
+               CASE
+                   WHEN jsonb_typeof(global_data->'quests') = 'number'
+                       THEN (global_data->>'quests')::bigint
+                   WHEN jsonb_typeof(global_data->'completedQuests') = 'number'
+                       THEN (global_data->>'completedQuests')::bigint
+                   ELSE NULL
+               END AS quests_completed
+        FROM player_data_history
+        WHERE lower(username) = lower($1)
+          AND scraped_at <= $2
+        ORDER BY scraped_at ASC
+        "#,
+    )
+    .bind(username)
+    .bind(generated_at)
+    .fetch_all(db)
+    .await
+    .with_context(|| format!("failed to fetch fallback player stats history for {username}"))
+}
+
+fn build_stats_metric_report(
+    metric: PlayerStatsMetricKind,
+    rows: &[PlayerStatsHistoryRow],
+    generated_at: DateTime<Utc>,
+) -> StatsMetricReport {
+    let first = rows
+        .iter()
+        .find_map(|row| metric.select(row).map(|value| (row.scraped_at, value)));
+    let current_total = rows.iter().filter_map(|row| metric.select(row)).next_back();
+
+    let (Some((start_at, start_total)), Some(current_total)) = (first, current_total) else {
+        return StatsMetricReport {
+            title: metric.title(),
+            current_total,
+            change_total: None,
+            points: Vec::new(),
+            color: metric.color(),
+        };
+    };
+
+    StatsMetricReport {
+        title: metric.title(),
+        current_total: Some(current_total),
+        change_total: Some((current_total - start_total).max(0)),
+        points: bucket_absolute_points(rows, start_at, generated_at, |row| metric.select(row)),
+        color: metric.color(),
+    }
+}
+
+fn bucket_absolute_points<F>(
+    rows: &[PlayerStatsHistoryRow],
+    start_at: DateTime<Utc>,
+    generated_at: DateTime<Utc>,
+    metric: F,
+) -> Vec<MetricPoint>
+where
+    F: Fn(&PlayerStatsHistoryRow) -> Option<i64>,
+{
+    let start_total = rows
+        .iter()
+        .find_map(|row| (row.scraped_at >= start_at).then(|| metric(row)).flatten())
+        .unwrap_or(0);
+
+    let mut bucket_values = BTreeMap::new();
+    bucket_values.insert(start_at, start_total);
+
+    for row in rows.iter().filter(|row| row.scraped_at >= start_at) {
+        let Some(total) = metric(row) else {
+            continue;
+        };
+        let bucket = bucket_start(start_at, row.scraped_at);
+        bucket_values
+            .entry(bucket)
+            .and_modify(|value| *value = (*value).max(total))
+            .or_insert(total);
+    }
+
+    let mut points = vec![MetricPoint {
+        timestamp: start_at,
+        value: start_total,
+    }];
+    let mut last_value = start_total;
+    let final_bucket = bucket_start(start_at, generated_at);
+    let mut cursor = start_at + Duration::hours(CHART_BUCKET_HOURS);
+
+    while cursor <= final_bucket {
+        let previous_bucket = cursor - Duration::hours(CHART_BUCKET_HOURS);
+        if let Some(value) = bucket_values.get(&previous_bucket) {
+            last_value = last_value.max(*value);
+        }
+        points.push(MetricPoint {
+            timestamp: cursor,
+            value: last_value,
+        });
+        cursor += Duration::hours(CHART_BUCKET_HOURS);
+    }
+
+    if let Some(value) = bucket_values.get(&final_bucket) {
+        last_value = last_value.max(*value);
+    }
+
+    if points.last().map(|point| point.timestamp) != Some(generated_at) {
+        points.push(MetricPoint {
+            timestamp: generated_at,
+            value: last_value,
+        });
+    }
+
+    points
 }
 
 fn build_metric_report<F>(
@@ -522,6 +963,32 @@ pub fn render_combined_chart(report: &ActivityReport) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+pub fn render_player_stats_page(report: &PlayerStatsPageReport) -> Result<Vec<u8>> {
+    let fonts = ChartFonts::load()?;
+    let mut image = RgbaImage::from_pixel(WIDTH, HEIGHT, BG);
+
+    draw_player_stats_header(&mut image, &fonts, report);
+
+    let first_panel_y = HEADER_HEIGHT;
+    for (index, metric) in report.metrics.iter().enumerate() {
+        let panel_y = first_panel_y + index as i32 * (PANEL_HEIGHT + PANEL_GAP);
+        draw_stats_metric_panel(
+            &mut image,
+            &fonts,
+            Rect::at(24, panel_y).of_size(WIDTH - 48, PANEL_HEIGHT as u32),
+            metric,
+            report.generated_at,
+        );
+    }
+
+    let mut bytes = Vec::new();
+    let mut cursor = Cursor::new(&mut bytes);
+    DynamicImage::ImageRgba8(image)
+        .write_to(&mut cursor, ImageFormat::Png)
+        .context("failed to encode player stats chart as PNG")?;
+    Ok(bytes)
+}
+
 fn draw_header(image: &mut RgbaImage, fonts: &ChartFonts, report: &ActivityReport) {
     let latest_scrape = report.latest_scraped_at.unwrap_or(report.generated_at);
     draw_text(
@@ -581,6 +1048,68 @@ fn draw_header(image: &mut RgbaImage, fonts: &ChartFonts, report: &ActivityRepor
         WAR_LINE,
         FontWeight::Bold,
         TextAlign::Right,
+    );
+
+    draw_line_segment_mut(
+        image,
+        (36.0, 132.0),
+        ((WIDTH as i32 - 36) as f32, 132.0),
+        GOLD_DARK,
+    );
+}
+
+fn draw_player_stats_header(
+    image: &mut RgbaImage,
+    fonts: &ChartFonts,
+    report: &PlayerStatsPageReport,
+) {
+    let latest_scrape = report.latest_scraped_at.unwrap_or(report.generated_at);
+    draw_text(
+        image,
+        fonts,
+        36,
+        26,
+        38.0,
+        "Player Stats History",
+        GOLD_LIGHT,
+        FontWeight::Bold,
+        TextAlign::Left,
+    );
+    draw_text(
+        image,
+        fonts,
+        36,
+        72,
+        16.0,
+        &format!(
+            "{}  |  page {}/{}  |  {}",
+            report.display_name,
+            report.page_number(),
+            report.total_pages(),
+            report.page.title(),
+        ),
+        TEXT_PRIMARY,
+        FontWeight::Regular,
+        TextAlign::Left,
+    );
+    draw_text(
+        image,
+        fonts,
+        36,
+        104,
+        18.0,
+        &format!(
+            "Updated {}  |  next page {}",
+            sanitize_label(&latest_scrape.format("%b %d %H:%M UTC").to_string()),
+            if report.page_number() == report.total_pages() {
+                1
+            } else {
+                report.page_number() + 1
+            }
+        ),
+        GOLD,
+        FontWeight::Bold,
+        TextAlign::Left,
     );
 
     draw_line_segment_mut(
@@ -746,6 +1275,162 @@ fn draw_metric_panel(
     );
 }
 
+fn draw_stats_metric_panel(
+    image: &mut RgbaImage,
+    fonts: &ChartFonts,
+    rect: Rect,
+    report: &StatsMetricReport,
+    generated_at: DateTime<Utc>,
+) {
+    draw_filled_rect_mut(image, rect, PANEL_BG);
+    draw_hollow_rect_mut(image, rect, PANEL_BORDER);
+
+    draw_text(
+        image,
+        fonts,
+        rect.left() + 20,
+        rect.top() + 18,
+        24.0,
+        report.title,
+        GOLD,
+        FontWeight::Bold,
+        TextAlign::Left,
+    );
+    draw_text(
+        image,
+        fonts,
+        rect.left() + 20,
+        rect.top() + 48,
+        13.0,
+        &format!(
+            "Current {}  |  Change {}",
+            format_metric_value(report.current_total),
+            format_metric_value(report.change_total),
+        ),
+        TEXT_MUTED,
+        FontWeight::Regular,
+        TextAlign::Left,
+    );
+
+    if report.points.is_empty() {
+        draw_text(
+            image,
+            fonts,
+            rect.left() + 20,
+            rect.top() + 110,
+            18.0,
+            "No tracked history available",
+            TEXT_MUTED,
+            FontWeight::Regular,
+            TextAlign::Left,
+        );
+        return;
+    }
+
+    let plot_left = rect.left() + PLOT_LEFT_PAD;
+    let plot_top = rect.top() + PLOT_TOP_PAD;
+    let plot_width = rect.width() as i32 - PLOT_LEFT_PAD - PLOT_RIGHT_PAD;
+    let plot_height = rect.height() as i32 - PLOT_TOP_PAD - PLOT_BOTTOM_PAD;
+    let plot_rect = Rect::at(plot_left, plot_top).of_size(plot_width as u32, plot_height as u32);
+
+    draw_filled_rect_mut(image, plot_rect, PLOT_BG);
+    draw_hollow_rect_mut(image, plot_rect, AXIS);
+
+    let max_value = normalize_y_max(
+        report
+            .points
+            .iter()
+            .map(|point| point.value)
+            .max()
+            .unwrap_or(0),
+    );
+    for i in 0..=4 {
+        let ratio = i as f32 / 4.0;
+        let y = plot_top + plot_height - ((plot_height as f32 * ratio).round() as i32);
+        draw_line_segment_mut(
+            image,
+            (plot_left as f32, y as f32),
+            ((plot_left + plot_width) as f32, y as f32),
+            GRID,
+        );
+        let value = ((max_value as f32 * ratio).round()) as i64;
+        draw_text(
+            image,
+            fonts,
+            rect.left() + 16,
+            y - 9,
+            13.0,
+            &value.to_string(),
+            TEXT_MUTED,
+            FontWeight::Regular,
+            TextAlign::Left,
+        );
+    }
+
+    let start = report
+        .points
+        .first()
+        .map(|point| point.timestamp)
+        .unwrap_or(generated_at);
+    let total_seconds = (generated_at - start).num_seconds().max(1) as f32;
+    let mut previous = None;
+
+    for point in &report.points {
+        let x_ratio = (point.timestamp - start).num_seconds().max(0) as f32 / total_seconds;
+        let y_ratio = if max_value == 0 {
+            0.0
+        } else {
+            point.value as f32 / max_value as f32
+        };
+        let x = plot_left + ((plot_width as f32 * x_ratio).round() as i32);
+        let y = plot_top + plot_height - ((plot_height as f32 * y_ratio).round() as i32);
+
+        if let Some((prev_x, prev_y)) = previous {
+            draw_line_segment_mut(
+                image,
+                (prev_x as f32, prev_y as f32),
+                (x as f32, y as f32),
+                report.color,
+            );
+        }
+
+        draw_filled_rect_mut(image, Rect::at(x - 2, y - 2).of_size(5, 5), report.color);
+        previous = Some((x, y));
+    }
+
+    let midpoint = start + Duration::seconds((generated_at - start).num_seconds() / 2);
+    draw_time_label(
+        image,
+        fonts,
+        plot_left,
+        plot_top + plot_height + 16,
+        start,
+        Some("Start"),
+        GOLD,
+        TextAlign::Left,
+    );
+    draw_time_label(
+        image,
+        fonts,
+        plot_left + (plot_width / 2),
+        plot_top + plot_height + 16,
+        midpoint,
+        None,
+        TEXT_MUTED,
+        TextAlign::Center,
+    );
+    draw_time_label(
+        image,
+        fonts,
+        plot_left + plot_width,
+        plot_top + plot_height + 16,
+        generated_at,
+        None,
+        TEXT_MUTED,
+        TextAlign::Right,
+    );
+}
+
 fn draw_join_marker(
     image: &mut RgbaImage,
     fonts: &ChartFonts,
@@ -888,8 +1573,9 @@ fn format_metric_value(value: Option<i64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActivityReport, HistoryRow, MetricPoint, MetricReport, bucket_cumulative_points,
-        build_metric_report, render_combined_chart, select_baseline,
+        ActivityReport, HistoryRow, MetricPoint, MetricReport, PlayerStatsPage,
+        PlayerStatsPageReport, StatsMetricReport, bucket_cumulative_points, build_metric_report,
+        render_combined_chart, render_player_stats_page, select_baseline,
     };
     use chrono::{Duration, TimeZone, Utc};
 
@@ -1017,6 +1703,65 @@ mod tests {
         };
 
         let png = render_combined_chart(&report).expect("chart should render");
+
+        assert!(png.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]));
+        assert!(png.len() > 32);
+    }
+
+    #[test]
+    fn render_player_stats_page_emits_png_bytes() {
+        let start = Utc.with_ymd_and_hms(2026, 3, 1, 0, 0, 0).unwrap();
+        let generated_at = start + Duration::days(7);
+        let report = PlayerStatsPageReport {
+            display_name: "PlazmaVolt".to_string(),
+            generated_at,
+            latest_scraped_at: Some(generated_at),
+            page: PlayerStatsPage::Collection,
+            metrics: vec![
+                StatsMetricReport {
+                    title: "Mobs Killed",
+                    current_total: Some(5000),
+                    change_total: Some(1200),
+                    points: vec![
+                        MetricPoint {
+                            timestamp: start,
+                            value: 3800,
+                        },
+                        MetricPoint {
+                            timestamp: start + Duration::days(3),
+                            value: 4300,
+                        },
+                        MetricPoint {
+                            timestamp: generated_at,
+                            value: 5000,
+                        },
+                    ],
+                    color: super::GOLD_LIGHT,
+                },
+                StatsMetricReport {
+                    title: "Chests Found",
+                    current_total: Some(120),
+                    change_total: Some(25),
+                    points: vec![
+                        MetricPoint {
+                            timestamp: start,
+                            value: 95,
+                        },
+                        MetricPoint {
+                            timestamp: start + Duration::days(4),
+                            value: 107,
+                        },
+                        MetricPoint {
+                            timestamp: generated_at,
+                            value: 120,
+                        },
+                    ],
+                    color: super::GOLD_DARK,
+                },
+            ],
+        };
+
+        let png = render_player_stats_page(&report).expect("player stats chart should render");
 
         assert!(png.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]));
         assert!(png.len() > 32);

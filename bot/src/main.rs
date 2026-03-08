@@ -1,13 +1,16 @@
 mod activity_chart;
 mod legacy_commands;
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use regex::Regex;
 use reqwest::Client as HttpClient;
 use serde::Deserialize;
 use serenity::all::{
@@ -38,17 +41,24 @@ const RUN_CHECK_HERE_COMMAND_PRIMARY: &str = "!run-check-here";
 const RUN_CHECK_HERE_COMMAND_ALIAS: &str = "!check-here";
 const TEST_REVIEW_THREAD_COMMAND_PRIMARY: &str = "!test-review-thread";
 const TEST_REVIEW_THREAD_COMMAND_ALIAS: &str = "!test-thread";
+const PLAYER_STATS_COMMAND_PRIMARY: &str = "!player-stats";
+const PLAYER_STATS_COMMAND_ALIAS: &str = "!stats";
 const SLASH_NOTIFY_REMINDERS: &str = "notify-reminders";
 const SLASH_PREVIEW_REMINDER: &str = "preview-reminder";
 const SLASH_CHECK_UNHANDLED: &str = "check-unhandled";
 const SLASH_RUN_CHECK: &str = "run-check";
 const SLASH_RUN_CHECK_HERE: &str = "run-check-here";
 const SLASH_TEST_REVIEW_THREAD: &str = "test-review-thread";
+const SLASH_PLAYER_STATS: &str = "player-stats";
 const SLASH_OPTION_MODE: &str = "mode";
 const SLASH_OPTION_DAY: &str = "day";
 const SLASH_OPTION_TARGET: &str = "target";
+const SLASH_OPTION_USERNAME: &str = "username";
+const SLASH_OPTION_PAGE: &str = "page";
 const MIN_UNHANDLED_DAY: i32 = 1;
 const MAX_UNHANDLED_DAY: i32 = 365;
+const MIN_MINECRAFT_USERNAME_LEN: usize = 3;
+const MAX_MINECRAFT_USERNAME_LEN: usize = 16;
 
 #[derive(Clone)]
 struct MonitorConfig {
@@ -325,6 +335,18 @@ impl EventHandler for MonitorHandler {
             return;
         }
 
+        let player_stats_handled = match handle_player_stats_command(&ctx, &self.state, &msg).await
+        {
+            Ok(handled) => handled,
+            Err(e) => {
+                tracing::warn!("Failed to process player stats command: {e}");
+                false
+            }
+        };
+        if player_stats_handled {
+            return;
+        }
+
         if let Err(e) = handle_notification_role_command(&ctx, &self.state, &msg).await {
             tracing::warn!("Failed to process notification role command: {e}");
         }
@@ -513,6 +535,27 @@ fn build_monitor_slash_commands() -> Vec<CreateCommand> {
                 .required(true),
             )
             .dm_permission(false),
+        CreateCommand::new(SLASH_PLAYER_STATS)
+            .description("Render paged history charts for a player's tracked stats")
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    SLASH_OPTION_USERNAME,
+                    "Wynn username to chart",
+                )
+                .required(true),
+            )
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::Integer,
+                    SLASH_OPTION_PAGE,
+                    "Page number to render",
+                )
+                .required(false)
+                .min_int_value(1)
+                .max_int_value(activity_chart::PLAYER_STATS_PAGE_COUNT as u64),
+            )
+            .dm_permission(false),
     ]
 }
 
@@ -609,6 +652,7 @@ async fn handle_slash_command(
         SLASH_RUN_CHECK => handle_slash_run_check(ctx, state, command).await,
         SLASH_RUN_CHECK_HERE => handle_slash_run_check_here(ctx, state, command).await,
         SLASH_TEST_REVIEW_THREAD => handle_slash_test_review_thread(ctx, state, command).await,
+        SLASH_PLAYER_STATS => handle_slash_player_stats(ctx, state, command).await,
         _ => Ok(()),
     }
 }
@@ -787,6 +831,8 @@ async fn handle_slash_preview_reminder(
             &preview_name,
             cycle_started_at,
             preview_kind.elapsed_days(),
+            None,
+            None,
             None,
             None,
             preview_user_id,
@@ -1147,6 +1193,83 @@ async fn handle_slash_test_review_thread(
     Ok(())
 }
 
+async fn handle_slash_player_stats(
+    ctx: &DiscordContext,
+    state: &MonitorState,
+    command: &CommandInteraction,
+) -> Result<()> {
+    let Some(guild_id) = command.guild_id else {
+        return respond_slash_text(
+            ctx,
+            command,
+            "This command can only be used inside a server channel.",
+            true,
+        )
+        .await;
+    };
+
+    let member = guild_id.member(&ctx.http, command.user.id).await?;
+    if !member_has_command_access(&member, state.cfg.command_role_id) {
+        let role_hint = state
+            .cfg
+            .command_role_id
+            .map(|role| format!("You need <@&{}> to use this command.", role.get()))
+            .unwrap_or_else(|| {
+                "You do not have access to this command (DISCORD_COMMAND_ROLE_ID).".to_string()
+            });
+        return respond_slash_text(ctx, command, role_hint, true).await;
+    }
+
+    let Some(username) = slash_option_string(command, SLASH_OPTION_USERNAME) else {
+        return respond_slash_text(
+            ctx,
+            command,
+            "Missing username. Provide a Wynn username to chart.",
+            true,
+        )
+        .await;
+    };
+    if !is_minecraft_username_candidate(username) {
+        return respond_slash_text(
+            ctx,
+            command,
+            "Username must be a valid Minecraft/Wynn username.",
+            true,
+        )
+        .await;
+    }
+
+    let page = match parse_player_stats_page(
+        slash_option_integer(command, SLASH_OPTION_PAGE)
+            .map(|value| value.to_string())
+            .as_deref(),
+    ) {
+        Ok(page) => page,
+        Err(err) => return respond_slash_text(ctx, command, err.to_string(), true).await,
+    };
+
+    command.defer_ephemeral(&ctx.http).await?;
+
+    match send_player_stats_chart(&ctx.http, state, command.channel_id, username, page).await {
+        Ok(message) => {
+            command
+                .edit_response(&ctx.http, EditInteractionResponse::new().content(message))
+                .await?;
+        }
+        Err(err) => {
+            command
+                .edit_response(
+                    &ctx.http,
+                    EditInteractionResponse::new()
+                        .content(format!("Player stats chart failed: {err}")),
+                )
+                .await?;
+        }
+    }
+
+    Ok(())
+}
+
 async fn ensure_monitor_schema(db: &PgPool) -> Result<()> {
     sqlx::query(
         r#"
@@ -1400,42 +1523,149 @@ fn normalize_name(value: &str) -> String {
         .collect()
 }
 
-fn tokenize_name(value: &str) -> Vec<String> {
+fn is_minecraft_username_candidate(value: &str) -> bool {
+    let trimmed = value.trim();
+    let len = trimmed.len();
+    (MIN_MINECRAFT_USERNAME_LEN..=MAX_MINECRAFT_USERNAME_LEN).contains(&len)
+        && trimmed
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+fn username_token_regex() -> &'static Regex {
+    static USERNAME_TOKEN_RE: OnceLock<Regex> = OnceLock::new();
+    USERNAME_TOKEN_RE.get_or_init(|| {
+        Regex::new(r"(?i)[A-Z0-9_]{3,16}").expect("username token regex should compile")
+    })
+}
+
+fn is_name_segment_separator(ch: char) -> bool {
+    matches!(
+        ch,
+        '|' | '/' | '\\' | ':' | ';' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '-'
+    )
+}
+
+fn ignored_discord_name_label(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+
+    if trimmed.len() <= 4
+        && trimmed
+            .chars()
+            .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit())
+    {
+        return true;
+    }
+
+    matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "owner"
+            | "chief"
+            | "strategist"
+            | "captain"
+            | "recruiter"
+            | "recruit"
+            | "trial"
+            | "officer"
+            | "member"
+            | "guild"
+            | "community"
+            | "branch"
+            | "root"
+            | "guest"
+            | "sequoia"
+    )
+}
+
+fn structural_name_segments(value: &str) -> Vec<String> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return Vec::new();
     }
 
-    let mut out = vec![trimmed.to_string()];
-    let mut start: Option<usize> = None;
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut current = String::new();
 
-    for (idx, ch) in trimmed.char_indices() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
-            if start.is_none() {
-                start = Some(idx);
+    for ch in trimmed.chars() {
+        if is_name_segment_separator(ch) {
+            let segment = current.trim();
+            if !segment.is_empty() && seen.insert(segment.to_ascii_lowercase()) {
+                out.push(segment.to_string());
             }
-            continue;
-        }
-
-        if let Some(token_start) = start.take() {
-            let token = &trimmed[token_start..idx];
-            if token.len() >= 3 {
-                out.push(token.to_string());
-            }
+            current.clear();
+        } else {
+            current.push(ch);
         }
     }
 
-    if let Some(token_start) = start {
-        let token = &trimmed[token_start..];
-        if token.len() >= 3 {
-            out.push(token.to_string());
+    let segment = current.trim();
+    if !segment.is_empty() && seen.insert(segment.to_ascii_lowercase()) {
+        out.push(segment.to_string());
+    }
+
+    if seen.insert(trimmed.to_ascii_lowercase()) {
+        out.push(trimmed.to_string());
+    }
+
+    out
+}
+
+fn exact_name_candidates(value: &str) -> Vec<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    if is_minecraft_username_candidate(trimmed)
+        && !ignored_discord_name_label(trimmed)
+        && seen.insert(trimmed.to_ascii_lowercase())
+    {
+        out.push(trimmed.to_string());
+    }
+
+    let mut regex_hits = username_token_regex()
+        .find_iter(trimmed)
+        .map(|capture| capture.as_str().to_string())
+        .filter(|token| {
+            is_minecraft_username_candidate(token)
+                && !ignored_discord_name_label(token)
+                && seen.insert(token.to_ascii_lowercase())
+        })
+        .collect::<Vec<_>>();
+    regex_hits.sort_by_key(|candidate| Reverse(candidate.len()));
+    out.extend(regex_hits);
+
+    out
+}
+
+fn normalized_name_candidates(value: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    for segment in structural_name_segments(value) {
+        if ignored_discord_name_label(&segment) {
+            continue;
+        }
+
+        let normalized = normalize_name(&segment);
+        if (MIN_MINECRAFT_USERNAME_LEN..=MAX_MINECRAFT_USERNAME_LEN).contains(&normalized.len())
+            && seen.insert(normalized.clone())
+        {
+            out.push(normalized);
         }
     }
 
     out
 }
 
-fn member_name_candidates(member: &Member) -> Vec<String> {
+fn member_name_values(member: &Member) -> Vec<String> {
     let mut values: Vec<&str> = Vec::new();
     if let Some(nick) = member.nick.as_deref() {
         values.push(nick);
@@ -1448,11 +1678,12 @@ fn member_name_candidates(member: &Member) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for value in values {
-        for token in tokenize_name(value) {
-            let key = token.to_lowercase();
-            if seen.insert(key) {
-                out.push(token);
-            }
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed.to_ascii_lowercase()) {
+            out.push(trimmed.to_string());
         }
     }
     out
@@ -1509,19 +1740,21 @@ fn match_wynn_member(
     exact: &HashMap<String, WynnMemberJoin>,
     normalized: &HashMap<String, WynnMemberJoin>,
 ) -> Option<WynnMemberJoin> {
-    for candidate in member_name_candidates(member) {
-        let lower = candidate.to_lowercase();
-        if let Some(found) = exact.get(&lower) {
-            return Some(found.clone());
-        }
+    let values = member_name_values(member);
 
-        let normalized_candidate = normalize_name(&candidate);
-        if normalized_candidate.is_empty() {
-            continue;
+    for value in &values {
+        for candidate in exact_name_candidates(value) {
+            if let Some(found) = exact.get(&candidate.to_ascii_lowercase()) {
+                return Some(found.clone());
+            }
         }
+    }
 
-        if let Some(found) = normalized.get(&normalized_candidate) {
-            return Some(found.clone());
+    for value in &values {
+        for candidate in normalized_name_candidates(value) {
+            if let Some(found) = normalized.get(&candidate) {
+                return Some(found.clone());
+            }
         }
     }
 
@@ -1540,13 +1773,11 @@ fn resolve_recruit_since(
     }
 }
 
-fn compute_raids_since_join(
-    current_total_raids: Option<i64>,
-    baseline_total_raids: Option<i64>,
-) -> Option<i64> {
-    current_total_raids
-        .zip(baseline_total_raids)
-        .map(|(current, baseline)| current.saturating_sub(baseline).max(0))
+fn member_has_tracking_role(member: &Member, cfg: &MonitorConfig) -> bool {
+    member
+        .roles
+        .iter()
+        .any(|role_id| *role_id == cfg.recruit_role_id || cfg.promoted_role_ids.contains(role_id))
 }
 
 async fn table_exists(db: &PgPool, table_name: &str) -> bool {
@@ -1620,99 +1851,6 @@ async fn fetch_backend_raid_baseline(
         .fetch_optional(activity_db)
         .await
         .with_context(|| format!("failed to fetch backend graid baseline for {username}"))
-}
-
-async fn fetch_backend_current_raid_totals(
-    activity_db: &PgPool,
-    usernames: &[String],
-) -> Result<HashMap<String, i64>> {
-    if usernames.is_empty() {
-        return Ok(HashMap::new());
-    }
-
-    let lowered_usernames: Vec<String> = usernames
-        .iter()
-        .map(|username| username.trim().to_ascii_lowercase())
-        .filter(|username| !username.is_empty())
-        .collect();
-
-    if lowered_usernames.is_empty() {
-        return Ok(HashMap::new());
-    }
-
-    let use_breakdown = backend_graid_breakdown_available(activity_db).await;
-    let query = if use_breakdown {
-        r#"
-        WITH requested AS (
-            SELECT DISTINCT unnest($1::text[]) AS username
-        ),
-        resolved AS (
-            SELECT r.username, p.uuid AS player_uuid
-            FROM requested r
-            JOIN players p
-              ON lower(p.username) = r.username
-        ),
-        latest_snapshots AS (
-            SELECT DISTINCT ON (ps.player_uuid)
-                   ps.player_uuid,
-                   ps.id
-            FROM player_snapshots ps
-            JOIN resolved r
-              ON r.player_uuid = ps.player_uuid
-            ORDER BY ps.player_uuid, ps.created_at DESC, ps.id DESC
-        )
-        SELECT r.username,
-               COALESCE(SUM(psgr.total_count)::bigint, gd.guild_raids::bigint) AS raid_completions
-        FROM resolved r
-        JOIN latest_snapshots ls
-          ON ls.player_uuid = r.player_uuid
-        LEFT JOIN global_data gd
-          ON gd.player_snapshot_id = ls.id
-        LEFT JOIN player_snapshot_guild_raids psgr
-          ON psgr.player_snapshot_id = ls.id
-        GROUP BY r.username, ls.id, gd.guild_raids
-        "#
-    } else {
-        r#"
-        WITH requested AS (
-            SELECT DISTINCT unnest($1::text[]) AS username
-        ),
-        resolved AS (
-            SELECT r.username, p.uuid AS player_uuid
-            FROM requested r
-            JOIN players p
-              ON lower(p.username) = r.username
-        ),
-        latest_snapshots AS (
-            SELECT DISTINCT ON (ps.player_uuid)
-                   ps.player_uuid,
-                   ps.id
-            FROM player_snapshots ps
-            JOIN resolved r
-              ON r.player_uuid = ps.player_uuid
-            ORDER BY ps.player_uuid, ps.created_at DESC, ps.id DESC
-        )
-        SELECT r.username,
-               gd.guild_raids::bigint AS raid_completions
-        FROM resolved r
-        JOIN latest_snapshots ls
-          ON ls.player_uuid = r.player_uuid
-        LEFT JOIN global_data gd
-          ON gd.player_snapshot_id = ls.id
-        WHERE gd.guild_raids IS NOT NULL
-        "#
-    };
-
-    let rows: Vec<BackendCurrentRaidTotalRow> = sqlx::query_as(query)
-        .bind(&lowered_usernames)
-        .fetch_all(activity_db)
-        .await
-        .context("failed to fetch backend current graid totals")?;
-
-    Ok(rows
-        .into_iter()
-        .filter_map(|row| row.raid_completions.map(|total| (row.username, total)))
-        .collect())
 }
 
 #[derive(sqlx::FromRow)]
@@ -1964,7 +2102,8 @@ async fn full_sync_members(http: &serenity::http::Http, state: &MonitorState) ->
                 .roles
                 .iter()
                 .any(|role_id| state.cfg.promoted_role_ids.contains(role_id));
-            let matched_wynn_member = if has_recruit_role && !wynn_exact.is_empty() {
+            let has_tracking_role = member_has_tracking_role(member, &state.cfg);
+            let matched_wynn_member = if has_tracking_role && !wynn_exact.is_empty() {
                 match_wynn_member(member, &wynn_exact, &wynn_normalized)
             } else {
                 None
@@ -2358,6 +2497,8 @@ struct RecruitAlertCandidate {
     discord_display_name: Option<String>,
     raid_completions: Option<i64>,
     raid_since_join: Option<i64>,
+    war_completions: Option<i64>,
+    war_since_join: Option<i64>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -2366,8 +2507,6 @@ struct RecruitAlertCandidateRow {
     recruit_since: chrono::DateTime<chrono::Utc>,
     wynn_username: Option<String>,
     discord_display_name: Option<String>,
-    raid_completions: Option<i64>,
-    raid_baseline_total: Option<i64>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -2390,12 +2529,6 @@ struct Day4ReviewLinkRow {
 struct BackendRaidBaselineRow {
     baseline_total: Option<i64>,
     baseline_scraped_at: chrono::DateTime<chrono::Utc>,
-}
-
-#[derive(sqlx::FromRow)]
-struct BackendCurrentRaidTotalRow {
-    username: String,
-    raid_completions: Option<i64>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -2433,6 +2566,12 @@ impl PreviewAlertKind {
 enum ReviewThreadTestTarget {
     DiscordUserId(i64),
     WynnUsername(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PlayerStatsCommandRequest {
+    username: String,
+    page: usize,
 }
 
 fn parse_discord_user_id_like(raw: &str) -> Option<i64> {
@@ -2616,6 +2755,59 @@ fn parse_test_review_thread_command(input: &str) -> Option<Result<ReviewThreadTe
     Some(Ok(parse_review_thread_test_target(target)))
 }
 
+fn parse_player_stats_page(raw: Option<&str>) -> Result<usize> {
+    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(1);
+    };
+
+    let page = raw
+        .parse::<usize>()
+        .with_context(|| format!("page must be a number from 1 to {}", activity_chart::PLAYER_STATS_PAGE_COUNT))?;
+    if !(1..=activity_chart::PLAYER_STATS_PAGE_COUNT).contains(&page) {
+        anyhow::bail!(
+            "page must be a number from 1 to {}",
+            activity_chart::PLAYER_STATS_PAGE_COUNT
+        );
+    }
+    Ok(page)
+}
+
+fn parse_player_stats_command(input: &str) -> Option<Result<PlayerStatsCommandRequest>> {
+    let mut parts = input.split_whitespace();
+    let command = parts.next()?.to_ascii_lowercase();
+    if command != PLAYER_STATS_COMMAND_PRIMARY && command != PLAYER_STATS_COMMAND_ALIAS {
+        return None;
+    }
+
+    let Some(username) = parts.next() else {
+        return Some(Err(anyhow::anyhow!(
+            "Usage: `{PLAYER_STATS_COMMAND_PRIMARY} <wynn-username> [page]`"
+        )));
+    };
+    let username = username.trim();
+    if !is_minecraft_username_candidate(username) {
+        return Some(Err(anyhow::anyhow!(
+            "Usage: `{PLAYER_STATS_COMMAND_PRIMARY} <wynn-username> [page]`"
+        )));
+    }
+
+    let page = match parse_player_stats_page(parts.next()) {
+        Ok(page) => page,
+        Err(err) => return Some(Err(err)),
+    };
+
+    if parts.next().is_some() {
+        return Some(Err(anyhow::anyhow!(
+            "Usage: `{PLAYER_STATS_COMMAND_PRIMARY} <wynn-username> [page]`"
+        )));
+    }
+
+    Some(Ok(PlayerStatsCommandRequest {
+        username: username.to_string(),
+        page,
+    }))
+}
+
 fn member_has_command_access(member: &Member, required_role_id: Option<RoleId>) -> bool {
     match required_role_id {
         Some(role_id) => member.roles.contains(&role_id),
@@ -2635,6 +2827,8 @@ fn build_day4_alert_embed(
     elapsed_days: i64,
     raid_completions: Option<i64>,
     raid_since_join: Option<i64>,
+    war_completions: Option<i64>,
+    war_since_join: Option<i64>,
     discord_user_id: i64,
 ) -> CreateEmbed {
     let joined_ts = cycle_started_at.timestamp();
@@ -2651,6 +2845,12 @@ fn build_day4_alert_embed(
         .field(
             "Raids Since Guild Join",
             format!("`{}`", format_metric_value(raid_since_join)),
+            true,
+        )
+        .field("Wars", format!("`{}`", format_metric_value(war_completions)), true)
+        .field(
+            "Wars Since Guild Join",
+            format!("`{}`", format_metric_value(war_since_join)),
             true,
         )
         .field(
@@ -2802,6 +3002,8 @@ async fn handle_preview_alert_command(
             &preview_name,
             cycle_started_at,
             kind.elapsed_days(),
+            None,
+            None,
             None,
             None,
             preview_user_id,
@@ -3200,6 +3402,89 @@ async fn handle_test_review_thread_command(
     Ok(true)
 }
 
+async fn handle_player_stats_command(
+    ctx: &DiscordContext,
+    state: &MonitorState,
+    message: &Message,
+) -> Result<bool> {
+    if message.author.bot {
+        return Ok(false);
+    }
+
+    let Some(parsed) = parse_player_stats_command(&message.content) else {
+        return Ok(false);
+    };
+    let request = match parsed {
+        Ok(request) => request,
+        Err(usage_error) => {
+            message
+                .channel_id
+                .say(&ctx.http, usage_error.to_string())
+                .await?;
+            return Ok(true);
+        }
+    };
+
+    let Some(guild_id) = message.guild_id else {
+        message
+            .channel_id
+            .say(
+                &ctx.http,
+                "This command can only be used inside a server channel.",
+            )
+            .await?;
+        return Ok(true);
+    };
+
+    let member = guild_id.member(&ctx.http, message.author.id).await?;
+    if !member_has_command_access(&member, state.cfg.command_role_id) {
+        let role_hint = state
+            .cfg
+            .command_role_id
+            .map(|role| format!("You need <@&{}> to use this command.", role.get()))
+            .unwrap_or_else(|| {
+                "You do not have access to this command (DISCORD_COMMAND_ROLE_ID).".to_string()
+            });
+        message.channel_id.say(&ctx.http, role_hint).await?;
+        return Ok(true);
+    }
+
+    message
+        .channel_id
+        .say(
+            &ctx.http,
+            format!(
+                "Rendering player stats for `{}` (page {}/{})...",
+                request.username,
+                request.page,
+                activity_chart::PLAYER_STATS_PAGE_COUNT
+            ),
+        )
+        .await?;
+
+    match send_player_stats_chart(
+        &ctx.http,
+        state,
+        message.channel_id,
+        &request.username,
+        request.page,
+    )
+    .await
+    {
+        Ok(success_message) => {
+            message.channel_id.say(&ctx.http, success_message).await?;
+        }
+        Err(err) => {
+            message
+                .channel_id
+                .say(&ctx.http, format!("Player stats chart failed: {err}"))
+                .await?;
+        }
+    }
+
+    Ok(true)
+}
+
 async fn handle_notification_role_command(
     ctx: &DiscordContext,
     state: &MonitorState,
@@ -3384,6 +3669,8 @@ async fn scan_and_send_alerts_inner(
                 candidate.discord_display_name.as_deref(),
                 candidate.raid_completions,
                 candidate.raid_since_join,
+                candidate.war_completions,
+                candidate.war_since_join,
                 4,
                 "WARNING",
                 elapsed.num_days(),
@@ -3404,6 +3691,8 @@ async fn scan_and_send_alerts_inner(
                 candidate.discord_display_name.as_deref(),
                 candidate.raid_completions,
                 candidate.raid_since_join,
+                candidate.war_completions,
+                candidate.war_since_join,
                 7,
                 "ESCALATION",
                 elapsed.num_days(),
@@ -3428,182 +3717,76 @@ async fn fetch_recruit_alert_candidates(
         );
     }
 
-    let candidate_rows: Vec<RecruitAlertCandidateRow> =
-        if backend_activity_schema_available(activity_db).await {
-            let mut candidate_rows: Vec<RecruitAlertCandidateRow> = sqlx::query_as(
-                r#"
-                SELECT discord_user_id,
-                       recruit_since,
-                       wynn_username,
-                       discord_display_name,
-                       NULL::bigint AS raid_completions,
-                       raid_baseline_total
-                FROM recruit_tracking_state
-                WHERE source_guild_id = $1
-                  AND state = 'recruit'
-                  AND recruit_since IS NOT NULL
-                "#,
-            )
-            .bind(source_guild_id)
-            .fetch_all(db)
-            .await?;
+    let candidate_rows: Vec<RecruitAlertCandidateRow> = sqlx::query_as(
+        r#"
+        SELECT discord_user_id,
+               recruit_since,
+               wynn_username,
+               discord_display_name
+        FROM recruit_tracking_state
+        WHERE source_guild_id = $1
+          AND state = 'recruit'
+          AND recruit_since IS NOT NULL
+        "#,
+    )
+    .bind(source_guild_id)
+    .fetch_all(db)
+    .await?;
 
-            let usernames: Vec<String> = candidate_rows
-                .iter()
-                .filter_map(|row| row.wynn_username.clone())
-                .collect();
-            let current_totals = fetch_backend_current_raid_totals(activity_db, &usernames).await?;
+    let generated_at = chrono::Utc::now();
+    let mut candidates = Vec::with_capacity(candidate_rows.len());
 
-            for row in &mut candidate_rows {
-                row.raid_completions = row
-                    .wynn_username
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|username| !username.is_empty())
-                    .and_then(|username| current_totals.get(&username.to_ascii_lowercase()).copied());
-            }
-
-            candidate_rows
-        } else {
-            let guild_snapshot_available = table_exists(db, "public.guild_snapshot").await;
-            let player_data_available = table_exists(db, "public.player_data").await;
-
-            if guild_snapshot_available && player_data_available {
-                sqlx::query_as(
-                r#"
-                WITH latest_snapshot AS (
-                    SELECT guild_data
-                    FROM guild_snapshot
-                    ORDER BY updated_at DESC
-                    LIMIT 1
-                )
-                SELECT t.discord_user_id, t.recruit_since
-                     , t.wynn_username
-                     , t.discord_display_name
-                     , COALESCE(
-                           CASE
-                               WHEN t.wynn_username IS NOT NULL THEN COALESCE(
-                                   NULLIF(ls.guild_data #>> ARRAY['members', 'owner', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
-                                   NULLIF(ls.guild_data #>> ARRAY['members', 'chief', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
-                                   NULLIF(ls.guild_data #>> ARRAY['members', 'strategist', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
-                                   NULLIF(ls.guild_data #>> ARRAY['members', 'captain', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
-                                   NULLIF(ls.guild_data #>> ARRAY['members', 'recruiter', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
-                                   NULLIF(ls.guild_data #>> ARRAY['members', 'recruit', t.wynn_username, 'guildRaids', 'total'], '')::bigint
-                               )
-                               ELSE NULL
-                           END,
-                           CASE
-                               WHEN jsonb_typeof(pd.global_data->'guildRaids'->'total') = 'number'
-                                   THEN (pd.global_data->'guildRaids'->>'total')::bigint
-                               ELSE NULL
-                           END
-                       ) AS raid_completions
-                     , t.raid_baseline_total
-                FROM recruit_tracking_state t
-                LEFT JOIN latest_snapshot ls ON TRUE
-                LEFT JOIN player_data pd
-                  ON t.wynn_username IS NOT NULL
-                 AND lower(pd.username) = lower(t.wynn_username)
-                WHERE t.source_guild_id = $1
-                  AND t.state = 'recruit'
-                  AND t.recruit_since IS NOT NULL
-                "#,
-                )
-                .bind(source_guild_id)
-                .fetch_all(db)
-                .await?
-            } else if guild_snapshot_available {
-                sqlx::query_as(
-                r#"
-                WITH latest_snapshot AS (
-                    SELECT guild_data
-                    FROM guild_snapshot
-                    ORDER BY updated_at DESC
-                    LIMIT 1
-                )
-                SELECT t.discord_user_id, t.recruit_since
-                     , t.wynn_username
-                     , t.discord_display_name
-                     , CASE
-                           WHEN t.wynn_username IS NOT NULL THEN COALESCE(
-                               NULLIF(ls.guild_data #>> ARRAY['members', 'owner', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
-                               NULLIF(ls.guild_data #>> ARRAY['members', 'chief', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
-                               NULLIF(ls.guild_data #>> ARRAY['members', 'strategist', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
-                               NULLIF(ls.guild_data #>> ARRAY['members', 'captain', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
-                               NULLIF(ls.guild_data #>> ARRAY['members', 'recruiter', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
-                               NULLIF(ls.guild_data #>> ARRAY['members', 'recruit', t.wynn_username, 'guildRaids', 'total'], '')::bigint
-                           )
-                           ELSE NULL
-                       END AS raid_completions
-                     , t.raid_baseline_total
-                FROM recruit_tracking_state t
-                LEFT JOIN latest_snapshot ls ON TRUE
-                WHERE t.source_guild_id = $1
-                  AND t.state = 'recruit'
-                  AND t.recruit_since IS NOT NULL
-                "#,
-                )
-                .bind(source_guild_id)
-                .fetch_all(db)
-                .await?
-            } else if player_data_available {
-                sqlx::query_as(
-                    r#"
-                    SELECT t.discord_user_id, t.recruit_since
-                         , t.wynn_username
-                         , t.discord_display_name
-                         , CASE
-                               WHEN jsonb_typeof(pd.global_data->'guildRaids'->'total') = 'number'
-                                   THEN (pd.global_data->'guildRaids'->>'total')::bigint
-                               ELSE NULL
-                           END AS raid_completions
-                         , t.raid_baseline_total
-                    FROM recruit_tracking_state t
-                    LEFT JOIN player_data pd
-                      ON t.wynn_username IS NOT NULL
-                     AND lower(pd.username) = lower(t.wynn_username)
-                    WHERE t.source_guild_id = $1
-                      AND t.state = 'recruit'
-                      AND t.recruit_since IS NOT NULL
-                    "#,
-                )
-                .bind(source_guild_id)
-                .fetch_all(db)
-                .await?
-            } else {
-                sqlx::query_as(
-                    r#"
-                SELECT discord_user_id, recruit_since
-                     , wynn_username
-                     , discord_display_name
-                     , NULL::bigint AS raid_completions
-                     , raid_baseline_total
-                FROM recruit_tracking_state
-                WHERE source_guild_id = $1
-                  AND state = 'recruit'
-                  AND recruit_since IS NOT NULL
-                "#,
-                )
-                .bind(source_guild_id)
-                .fetch_all(db)
-                .await?
-            }
-        };
-
-    let candidates = candidate_rows
-        .into_iter()
-        .map(|row| RecruitAlertCandidate {
+    for row in candidate_rows {
+        let mut candidate = RecruitAlertCandidate {
             discord_user_id: row.discord_user_id,
             recruit_since: row.recruit_since,
             wynn_username: row.wynn_username,
             discord_display_name: row.discord_display_name,
-            raid_completions: row.raid_completions,
-            raid_since_join: compute_raids_since_join(
-                row.raid_completions,
-                row.raid_baseline_total,
-            ),
-        })
-        .collect();
+            raid_completions: None,
+            raid_since_join: None,
+            war_completions: None,
+            war_since_join: None,
+        };
+
+        if let Some(username) = candidate
+            .wynn_username
+            .as_deref()
+            .map(str::trim)
+            .filter(|username| !username.is_empty())
+        {
+            let display_name = candidate
+                .discord_display_name
+                .as_deref()
+                .unwrap_or(username);
+            match activity_chart::build_activity_report(
+                activity_db,
+                username,
+                display_name,
+                candidate.recruit_since,
+                generated_at,
+            )
+            .await
+            {
+                Ok(report) => {
+                    candidate.raid_completions = report.raids.current_total;
+                    candidate.raid_since_join = report.raids.since_join_total;
+                    candidate.war_completions = report.wars.current_total;
+                    candidate.war_since_join = report.wars.since_join_total;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        "Failed to build reminder activity report for {} (guild={}, user={}): {}",
+                        username,
+                        source_guild_id,
+                        candidate.discord_user_id,
+                        err
+                    );
+                }
+            }
+        }
+
+        candidates.push(candidate);
+    }
 
     Ok(candidates)
 }
@@ -3680,6 +3863,8 @@ async fn create_test_review_thread(
         elapsed_days,
         candidate.raid_completions,
         candidate.raid_since_join,
+        candidate.war_completions,
+        candidate.war_since_join,
         candidate.discord_user_id,
     );
 
@@ -3720,6 +3905,64 @@ async fn create_test_review_thread(
     ))
 }
 
+async fn send_player_stats_chart(
+    http: &serenity::http::Http,
+    state: &MonitorState,
+    channel_id: ChannelId,
+    username: &str,
+    page: usize,
+) -> Result<String> {
+    let Some(page) = activity_chart::PlayerStatsPage::from_page_number(page) else {
+        anyhow::bail!(
+            "page must be a number from 1 to {}",
+            activity_chart::PLAYER_STATS_PAGE_COUNT
+        );
+    };
+
+    let report = activity_chart::build_player_stats_page_report(
+        &state.activity_db,
+        username,
+        username,
+        chrono::Utc::now(),
+        page,
+    )
+    .await?;
+
+    if !report.has_any_chart_data() {
+        anyhow::bail!("{}", report.unavailable_text());
+    }
+
+    let filename = format!(
+        "{}-page-{}.png",
+        build_chart_filename(username),
+        report.page_number()
+    );
+    let png = activity_chart::render_player_stats_page(&report)?;
+    channel_id
+        .send_message(
+            http,
+            CreateMessage::new()
+                .content(report.summary_text())
+                .add_file(CreateAttachment::bytes(png, filename))
+                .allowed_mentions(
+                    CreateAllowedMentions::new()
+                        .all_users(false)
+                        .all_roles(false)
+                        .everyone(false)
+                        .replied_user(false),
+                ),
+        )
+        .await
+        .context("failed to send player stats chart")?;
+
+    Ok(format!(
+        "Posted player stats history for `{}` (page {}/{}).",
+        username,
+        report.page_number(),
+        report.total_pages()
+    ))
+}
+
 async fn run_check_here_preview(
     http: &serenity::http::Http,
     state: &MonitorState,
@@ -3747,6 +3990,8 @@ async fn run_check_here_preview(
                 elapsed.num_days(),
                 candidate.raid_completions,
                 candidate.raid_since_join,
+                candidate.war_completions,
+                candidate.war_since_join,
                 candidate.discord_user_id,
             );
             channel_id
@@ -3968,6 +4213,8 @@ async fn maybe_send_threshold_alert(
     discord_display_name: Option<&str>,
     raid_completions: Option<i64>,
     raid_since_join: Option<i64>,
+    war_completions: Option<i64>,
+    war_since_join: Option<i64>,
     threshold_days: i32,
     label: &str,
     elapsed_days: i64,
@@ -4025,6 +4272,8 @@ async fn maybe_send_threshold_alert(
                 elapsed_days,
                 raid_completions,
                 raid_since_join,
+                war_completions,
+                war_since_join,
                 discord_user_id,
             )
         } else {
@@ -4120,26 +4369,27 @@ async fn maybe_send_threshold_alert(
 #[cfg(test)]
 mod tests {
     use super::{
-        Day4ReviewLinkRow, ReviewThreadTestTarget, build_review_reference_text,
-        compute_raids_since_join, parse_discord_user_id_like, parse_test_review_thread_command,
+        Day4ReviewLinkRow, PlayerStatsCommandRequest, ReviewThreadTestTarget,
+        build_review_reference_text, exact_name_candidates, normalized_name_candidates,
+        parse_discord_user_id_like, parse_player_stats_command, parse_test_review_thread_command,
         resolve_recruit_since,
     };
     use chrono::TimeZone;
 
     #[test]
-    fn compute_raids_since_join_returns_delta_when_values_are_present() {
-        assert_eq!(compute_raids_since_join(Some(150), Some(120)), Some(30));
+    fn exact_name_candidates_prioritize_real_username_over_role_labels() {
+        let candidates = exact_name_candidates("[SEQ] PlazmaVolt / Recruit");
+
+        assert_eq!(candidates.first().map(String::as_str), Some("PlazmaVolt"));
+        assert!(!candidates.iter().any(|candidate| candidate.eq_ignore_ascii_case("Recruit")));
+        assert!(!candidates.iter().any(|candidate| candidate.eq_ignore_ascii_case("SEQ")));
     }
 
     #[test]
-    fn compute_raids_since_join_clamps_negative_delta_to_zero() {
-        assert_eq!(compute_raids_since_join(Some(120), Some(150)), Some(0));
-    }
+    fn normalized_name_candidates_keep_compound_igns_together() {
+        let candidates = normalized_name_candidates("Plazma Volt");
 
-    #[test]
-    fn compute_raids_since_join_returns_none_when_any_input_missing() {
-        assert_eq!(compute_raids_since_join(None, Some(120)), None);
-        assert_eq!(compute_raids_since_join(Some(150), None), None);
+        assert_eq!(candidates, vec!["plazmavolt".to_string()]);
     }
 
     #[test]
@@ -4238,5 +4488,38 @@ mod tests {
                 .to_string()
                 .contains("!test-review-thread <wynn-username|discord-user-id>")
         );
+    }
+
+    #[test]
+    fn parse_player_stats_command_supports_optional_page() {
+        let parsed = parse_player_stats_command("!player-stats PlazmaVolt 3")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            parsed,
+            PlayerStatsCommandRequest {
+                username: "PlazmaVolt".to_string(),
+                page: 3,
+            }
+        );
+
+        let default_page = parse_player_stats_command("!stats PlazmaVolt")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            default_page,
+            PlayerStatsCommandRequest {
+                username: "PlazmaVolt".to_string(),
+                page: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn parse_player_stats_command_rejects_invalid_page() {
+        let error = parse_player_stats_command("!player-stats PlazmaVolt 99")
+            .unwrap()
+            .unwrap_err();
+        assert!(error.to_string().contains("page must be a number"));
     }
 }
