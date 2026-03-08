@@ -137,6 +137,7 @@ impl MonitorConfig {
 struct MonitorState {
     cfg: MonitorConfig,
     db: PgPool,
+    activity_db: PgPool,
     http: HttpClient,
 }
 
@@ -331,18 +332,32 @@ async fn main() -> Result<()> {
     let database_url = env::var("BOT_DATABASE_URL")
         .or_else(|_| env::var("APP_DATABASE_URL"))
         .context("BOT_DATABASE_URL (or APP_DATABASE_URL) is required")?;
+    let activity_database_url = env::var("BOT_ACTIVITY_DATABASE_URL")
+        .or_else(|_| env::var("ACTIVITY_DATABASE_URL"))
+        .or_else(|_| env::var("SEQUOIA_BACKEND_DATABASE_URL"))
+        .unwrap_or_else(|_| database_url.clone());
 
     let db = PgPool::connect(&database_url)
         .await
         .context("Failed to connect to monitor database")?;
+    let activity_db = if activity_database_url == database_url {
+        db.clone()
+    } else {
+        PgPool::connect(&activity_database_url)
+            .await
+            .context("Failed to connect to activity database")?
+    };
     ensure_monitor_schema(&db).await?;
-    if let Err(e) = hydrate_missing_raid_baselines(&db, cfg.source_guild_id.get() as i64).await {
+    if let Err(e) =
+        hydrate_missing_raid_baselines(&db, &activity_db, cfg.source_guild_id.get() as i64).await
+    {
         tracing::warn!("Initial raid baseline hydration failed: {e}");
     }
 
     let state = Arc::new(MonitorState {
         cfg: cfg.clone(),
         db,
+        activity_db,
         http: HttpClient::builder()
             .timeout(Duration::from_secs(20))
             .build()
@@ -1448,6 +1463,164 @@ async fn table_exists(db: &PgPool, table_name: &str) -> bool {
         .unwrap_or(false)
 }
 
+async fn backend_activity_schema_available(db: &PgPool) -> bool {
+    table_exists(db, "public.players").await
+        && table_exists(db, "public.player_snapshots").await
+        && table_exists(db, "public.global_data").await
+}
+
+async fn backend_graid_breakdown_available(db: &PgPool) -> bool {
+    table_exists(db, "public.player_snapshot_guild_raids").await
+}
+
+async fn fetch_backend_raid_baseline(
+    activity_db: &PgPool,
+    username: &str,
+    recruit_since: chrono::DateTime<chrono::Utc>,
+) -> Result<Option<BackendRaidBaselineRow>> {
+    let use_breakdown = backend_graid_breakdown_available(activity_db).await;
+    let query = if use_breakdown {
+        r#"
+        SELECT COALESCE(SUM(psgr.total_count)::bigint, gd.guild_raids::bigint) AS baseline_total,
+               ps.created_at AS baseline_scraped_at
+        FROM players p
+        JOIN player_snapshots ps
+          ON ps.player_uuid = p.uuid
+        LEFT JOIN global_data gd
+          ON gd.player_snapshot_id = ps.id
+        LEFT JOIN player_snapshot_guild_raids psgr
+          ON psgr.player_snapshot_id = ps.id
+        WHERE lower(p.username) = lower($1)
+        GROUP BY ps.id, ps.created_at, gd.guild_raids
+        HAVING COALESCE(SUM(psgr.total_count)::bigint, gd.guild_raids::bigint) IS NOT NULL
+        ORDER BY
+            CASE WHEN ps.created_at >= $2 THEN 0 ELSE 1 END,
+            CASE WHEN ps.created_at >= $2 THEN ps.created_at END ASC,
+            CASE WHEN ps.created_at < $2 THEN ps.created_at END DESC,
+            ps.id DESC
+        LIMIT 1
+        "#
+    } else {
+        r#"
+        SELECT gd.guild_raids::bigint AS baseline_total,
+               ps.created_at AS baseline_scraped_at
+        FROM players p
+        JOIN player_snapshots ps
+          ON ps.player_uuid = p.uuid
+        LEFT JOIN global_data gd
+          ON gd.player_snapshot_id = ps.id
+        WHERE lower(p.username) = lower($1)
+          AND gd.guild_raids IS NOT NULL
+        ORDER BY
+            CASE WHEN ps.created_at >= $2 THEN 0 ELSE 1 END,
+            CASE WHEN ps.created_at >= $2 THEN ps.created_at END ASC,
+            CASE WHEN ps.created_at < $2 THEN ps.created_at END DESC,
+            ps.id DESC
+        LIMIT 1
+        "#
+    };
+
+    sqlx::query_as(query)
+        .bind(username)
+        .bind(recruit_since)
+        .fetch_optional(activity_db)
+        .await
+        .with_context(|| format!("failed to fetch backend graid baseline for {username}"))
+}
+
+async fn fetch_backend_current_raid_totals(
+    activity_db: &PgPool,
+    usernames: &[String],
+) -> Result<HashMap<String, i64>> {
+    if usernames.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let lowered_usernames: Vec<String> = usernames
+        .iter()
+        .map(|username| username.trim().to_ascii_lowercase())
+        .filter(|username| !username.is_empty())
+        .collect();
+
+    if lowered_usernames.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let use_breakdown = backend_graid_breakdown_available(activity_db).await;
+    let query = if use_breakdown {
+        r#"
+        WITH requested AS (
+            SELECT DISTINCT unnest($1::text[]) AS username
+        ),
+        resolved AS (
+            SELECT r.username, p.uuid AS player_uuid
+            FROM requested r
+            JOIN players p
+              ON lower(p.username) = r.username
+        ),
+        latest_snapshots AS (
+            SELECT DISTINCT ON (ps.player_uuid)
+                   ps.player_uuid,
+                   ps.id
+            FROM player_snapshots ps
+            JOIN resolved r
+              ON r.player_uuid = ps.player_uuid
+            ORDER BY ps.player_uuid, ps.created_at DESC, ps.id DESC
+        )
+        SELECT r.username,
+               COALESCE(SUM(psgr.total_count)::bigint, gd.guild_raids::bigint) AS raid_completions
+        FROM resolved r
+        JOIN latest_snapshots ls
+          ON ls.player_uuid = r.player_uuid
+        LEFT JOIN global_data gd
+          ON gd.player_snapshot_id = ls.id
+        LEFT JOIN player_snapshot_guild_raids psgr
+          ON psgr.player_snapshot_id = ls.id
+        GROUP BY r.username, ls.id, gd.guild_raids
+        "#
+    } else {
+        r#"
+        WITH requested AS (
+            SELECT DISTINCT unnest($1::text[]) AS username
+        ),
+        resolved AS (
+            SELECT r.username, p.uuid AS player_uuid
+            FROM requested r
+            JOIN players p
+              ON lower(p.username) = r.username
+        ),
+        latest_snapshots AS (
+            SELECT DISTINCT ON (ps.player_uuid)
+                   ps.player_uuid,
+                   ps.id
+            FROM player_snapshots ps
+            JOIN resolved r
+              ON r.player_uuid = ps.player_uuid
+            ORDER BY ps.player_uuid, ps.created_at DESC, ps.id DESC
+        )
+        SELECT r.username,
+               gd.guild_raids::bigint AS raid_completions
+        FROM resolved r
+        JOIN latest_snapshots ls
+          ON ls.player_uuid = r.player_uuid
+        LEFT JOIN global_data gd
+          ON gd.player_snapshot_id = ls.id
+        WHERE gd.guild_raids IS NOT NULL
+        "#
+    };
+
+    let rows: Vec<BackendCurrentRaidTotalRow> = sqlx::query_as(query)
+        .bind(&lowered_usernames)
+        .fetch_all(activity_db)
+        .await
+        .context("failed to fetch backend current graid totals")?;
+
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| row.raid_completions.map(|total| (row.username, total)))
+        .collect())
+}
+
 #[derive(sqlx::FromRow)]
 struct TrackingRow {
     recruit_since: Option<chrono::DateTime<chrono::Utc>>,
@@ -1780,18 +1953,11 @@ async fn full_sync_members(http: &serenity::http::Http, state: &MonitorState) ->
     Ok(())
 }
 
-async fn hydrate_missing_raid_baselines(db: &PgPool, source_guild_id: i64) -> Result<()> {
-    let guild_snapshot_available = table_exists(db, "public.guild_snapshot").await;
-    let player_history_available = table_exists(db, "public.player_data_history").await;
-
-    if !guild_snapshot_available && !player_history_available {
-        tracing::warn!(
-            "guild_snapshot and player_data_history are unavailable; guild raid baseline hydration skipped for guild={}",
-            source_guild_id
-        );
-        return Ok(());
-    }
-
+async fn hydrate_missing_raid_baselines(
+    db: &PgPool,
+    activity_db: &PgPool,
+    source_guild_id: i64,
+) -> Result<()> {
     let checked_rows: i64 = sqlx::query_scalar(
         r#"
         SELECT COUNT(*)::bigint
@@ -1814,167 +1980,242 @@ async fn hydrate_missing_raid_baselines(db: &PgPool, source_guild_id: i64) -> Re
         return Ok(());
     }
 
-    let backfilled_rows = if guild_snapshot_available && player_history_available {
-        sqlx::query(
+    let backfilled_rows = if backend_activity_schema_available(activity_db).await {
+        let unresolved_rows: Vec<RecruitAlertCandidateRow> = sqlx::query_as(
             r#"
-            WITH candidates AS (
-                SELECT t.source_guild_id
-                     , t.discord_user_id
-                     , COALESCE(gs.baseline_total, ph.baseline_total) AS baseline_total
-                     , COALESCE(gs.baseline_scraped_at, ph.baseline_scraped_at) AS baseline_scraped_at
-                FROM recruit_tracking_state t
-                LEFT JOIN LATERAL (
-                    SELECT COALESCE(
-                               NULLIF(gs.guild_data #>> ARRAY['members', 'owner', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
-                               NULLIF(gs.guild_data #>> ARRAY['members', 'chief', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
-                               NULLIF(gs.guild_data #>> ARRAY['members', 'strategist', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
-                               NULLIF(gs.guild_data #>> ARRAY['members', 'captain', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
-                               NULLIF(gs.guild_data #>> ARRAY['members', 'recruiter', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
-                               NULLIF(gs.guild_data #>> ARRAY['members', 'recruit', t.wynn_username, 'guildRaids', 'total'], '')::bigint
-                           ) AS baseline_total,
-                           gs.updated_at AS baseline_scraped_at
-                    FROM guild_snapshot gs
-                    WHERE gs.guild_data #> ARRAY['members', 'owner', t.wynn_username] IS NOT NULL
-                       OR gs.guild_data #> ARRAY['members', 'chief', t.wynn_username] IS NOT NULL
-                       OR gs.guild_data #> ARRAY['members', 'strategist', t.wynn_username] IS NOT NULL
-                       OR gs.guild_data #> ARRAY['members', 'captain', t.wynn_username] IS NOT NULL
-                       OR gs.guild_data #> ARRAY['members', 'recruiter', t.wynn_username] IS NOT NULL
-                       OR gs.guild_data #> ARRAY['members', 'recruit', t.wynn_username] IS NOT NULL
-                    ORDER BY
-                        CASE WHEN gs.updated_at >= t.recruit_since THEN 0 ELSE 1 END,
-                        ABS(EXTRACT(EPOCH FROM (gs.updated_at - t.recruit_since))) ASC
-                    LIMIT 1
-                ) gs ON TRUE
-                LEFT JOIN LATERAL (
-                    SELECT CASE
-                               WHEN jsonb_typeof(ph.global_data->'guildRaids'->'total') = 'number'
-                                   THEN (ph.global_data->'guildRaids'->>'total')::bigint
-                               ELSE NULL
-                           END AS baseline_total,
-                           ph.scraped_at AS baseline_scraped_at
-                    FROM player_data_history ph
-                    WHERE lower(ph.username) = lower(t.wynn_username)
-                      AND jsonb_typeof(ph.global_data->'guildRaids'->'total') = 'number'
-                    ORDER BY
-                        CASE WHEN ph.scraped_at >= t.recruit_since THEN 0 ELSE 1 END,
-                        ABS(EXTRACT(EPOCH FROM (ph.scraped_at - t.recruit_since))) ASC
-                    LIMIT 1
-                ) ph ON TRUE
-                WHERE t.source_guild_id = $1
-                  AND t.recruit_since IS NOT NULL
-                  AND t.wynn_username IS NOT NULL
-                  AND t.raid_baseline_total IS NULL
-                  AND COALESCE(gs.baseline_total, ph.baseline_total) IS NOT NULL
-            )
-            UPDATE recruit_tracking_state t
-            SET raid_baseline_total = c.baseline_total,
-                raid_baseline_scraped_at = c.baseline_scraped_at,
-                updated_at = now()
-            FROM candidates c
-            WHERE t.source_guild_id = c.source_guild_id
-              AND t.discord_user_id = c.discord_user_id
-              AND t.raid_baseline_total IS NULL
+            SELECT discord_user_id,
+                   recruit_since,
+                   wynn_username,
+                   discord_display_name,
+                   NULL::bigint AS raid_completions,
+                   raid_baseline_total
+            FROM recruit_tracking_state
+            WHERE source_guild_id = $1
+              AND recruit_since IS NOT NULL
+              AND wynn_username IS NOT NULL
+              AND raid_baseline_total IS NULL
             "#,
         )
         .bind(source_guild_id)
-        .execute(db)
-        .await?
-        .rows_affected() as i64
-    } else if guild_snapshot_available {
-        sqlx::query(
-            r#"
-            WITH candidates AS (
-                SELECT t.source_guild_id
-                     , t.discord_user_id
-                     , gs.baseline_total
-                     , gs.baseline_scraped_at
-                FROM recruit_tracking_state t
-                JOIN LATERAL (
-                    SELECT COALESCE(
-                               NULLIF(gs.guild_data #>> ARRAY['members', 'owner', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
-                               NULLIF(gs.guild_data #>> ARRAY['members', 'chief', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
-                               NULLIF(gs.guild_data #>> ARRAY['members', 'strategist', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
-                               NULLIF(gs.guild_data #>> ARRAY['members', 'captain', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
-                               NULLIF(gs.guild_data #>> ARRAY['members', 'recruiter', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
-                               NULLIF(gs.guild_data #>> ARRAY['members', 'recruit', t.wynn_username, 'guildRaids', 'total'], '')::bigint
-                           ) AS baseline_total,
-                           gs.updated_at AS baseline_scraped_at
-                    FROM guild_snapshot gs
-                    WHERE gs.guild_data #> ARRAY['members', 'owner', t.wynn_username] IS NOT NULL
-                       OR gs.guild_data #> ARRAY['members', 'chief', t.wynn_username] IS NOT NULL
-                       OR gs.guild_data #> ARRAY['members', 'strategist', t.wynn_username] IS NOT NULL
-                       OR gs.guild_data #> ARRAY['members', 'captain', t.wynn_username] IS NOT NULL
-                       OR gs.guild_data #> ARRAY['members', 'recruiter', t.wynn_username] IS NOT NULL
-                       OR gs.guild_data #> ARRAY['members', 'recruit', t.wynn_username] IS NOT NULL
-                    ORDER BY
-                        CASE WHEN gs.updated_at >= t.recruit_since THEN 0 ELSE 1 END,
-                        ABS(EXTRACT(EPOCH FROM (gs.updated_at - t.recruit_since))) ASC
-                    LIMIT 1
-                ) gs ON TRUE
-                WHERE t.source_guild_id = $1
-                  AND t.recruit_since IS NOT NULL
-                  AND t.wynn_username IS NOT NULL
-                  AND t.raid_baseline_total IS NULL
-                  AND gs.baseline_total IS NOT NULL
-            )
-            UPDATE recruit_tracking_state t
-            SET raid_baseline_total = c.baseline_total,
-                raid_baseline_scraped_at = c.baseline_scraped_at,
-                updated_at = now()
-            FROM candidates c
-            WHERE t.source_guild_id = c.source_guild_id
-              AND t.discord_user_id = c.discord_user_id
-              AND t.raid_baseline_total IS NULL
-            "#,
-        )
-        .bind(source_guild_id)
-        .execute(db)
-        .await?
-        .rows_affected() as i64
+        .fetch_all(db)
+        .await?;
+
+        let mut backfilled_rows = 0i64;
+        for row in unresolved_rows {
+            let Some(username) = row.wynn_username.as_deref() else {
+                continue;
+            };
+
+            let Some(baseline) =
+                fetch_backend_raid_baseline(activity_db, username, row.recruit_since).await?
+            else {
+                continue;
+            };
+
+            if let Some(total) = baseline.baseline_total {
+                let result = sqlx::query(
+                    r#"
+                    UPDATE recruit_tracking_state
+                    SET raid_baseline_total = $4,
+                        raid_baseline_scraped_at = $5,
+                        updated_at = now()
+                    WHERE source_guild_id = $1
+                      AND discord_user_id = $2
+                      AND recruit_since = $3
+                      AND raid_baseline_total IS NULL
+                    "#,
+                )
+                .bind(source_guild_id)
+                .bind(row.discord_user_id)
+                .bind(row.recruit_since)
+                .bind(total)
+                .bind(baseline.baseline_scraped_at)
+                .execute(db)
+                .await?;
+
+                backfilled_rows += result.rows_affected() as i64;
+            }
+        }
+
+        backfilled_rows
     } else {
-        sqlx::query(
-            r#"
-            WITH candidates AS (
-                SELECT t.source_guild_id
-                     , t.discord_user_id
-                     , ph.baseline_total
-                     , ph.baseline_scraped_at
-                FROM recruit_tracking_state t
-                JOIN LATERAL (
-                    SELECT CASE
-                               WHEN jsonb_typeof(ph.global_data->'guildRaids'->'total') = 'number'
-                                   THEN (ph.global_data->'guildRaids'->>'total')::bigint
-                               ELSE NULL
-                           END AS baseline_total,
-                           ph.scraped_at AS baseline_scraped_at
-                    FROM player_data_history ph
-                    WHERE lower(ph.username) = lower(t.wynn_username)
-                      AND jsonb_typeof(ph.global_data->'guildRaids'->'total') = 'number'
-                    ORDER BY
-                        CASE WHEN ph.scraped_at >= t.recruit_since THEN 0 ELSE 1 END,
-                        ABS(EXTRACT(EPOCH FROM (ph.scraped_at - t.recruit_since))) ASC
-                    LIMIT 1
-                ) ph ON TRUE
-                WHERE t.source_guild_id = $1
-                  AND t.recruit_since IS NOT NULL
-                  AND t.wynn_username IS NOT NULL
+        let guild_snapshot_available = table_exists(db, "public.guild_snapshot").await;
+        let player_history_available = table_exists(db, "public.player_data_history").await;
+
+        if !guild_snapshot_available && !player_history_available {
+            tracing::warn!(
+                "No backend or local activity history tables are available; guild raid baseline hydration skipped for guild={}",
+                source_guild_id
+            );
+            return Ok(());
+        }
+
+        if guild_snapshot_available && player_history_available {
+            sqlx::query(
+                r#"
+                WITH candidates AS (
+                    SELECT t.source_guild_id
+                         , t.discord_user_id
+                         , COALESCE(gs.baseline_total, ph.baseline_total) AS baseline_total
+                         , COALESCE(gs.baseline_scraped_at, ph.baseline_scraped_at) AS baseline_scraped_at
+                    FROM recruit_tracking_state t
+                    LEFT JOIN LATERAL (
+                        SELECT COALESCE(
+                                   NULLIF(gs.guild_data #>> ARRAY['members', 'owner', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
+                                   NULLIF(gs.guild_data #>> ARRAY['members', 'chief', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
+                                   NULLIF(gs.guild_data #>> ARRAY['members', 'strategist', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
+                                   NULLIF(gs.guild_data #>> ARRAY['members', 'captain', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
+                                   NULLIF(gs.guild_data #>> ARRAY['members', 'recruiter', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
+                                   NULLIF(gs.guild_data #>> ARRAY['members', 'recruit', t.wynn_username, 'guildRaids', 'total'], '')::bigint
+                               ) AS baseline_total,
+                               gs.updated_at AS baseline_scraped_at
+                        FROM guild_snapshot gs
+                        WHERE gs.guild_data #> ARRAY['members', 'owner', t.wynn_username] IS NOT NULL
+                           OR gs.guild_data #> ARRAY['members', 'chief', t.wynn_username] IS NOT NULL
+                           OR gs.guild_data #> ARRAY['members', 'strategist', t.wynn_username] IS NOT NULL
+                           OR gs.guild_data #> ARRAY['members', 'captain', t.wynn_username] IS NOT NULL
+                           OR gs.guild_data #> ARRAY['members', 'recruiter', t.wynn_username] IS NOT NULL
+                           OR gs.guild_data #> ARRAY['members', 'recruit', t.wynn_username] IS NOT NULL
+                        ORDER BY
+                            CASE WHEN gs.updated_at >= t.recruit_since THEN 0 ELSE 1 END,
+                            CASE WHEN gs.updated_at >= t.recruit_since THEN gs.updated_at END ASC,
+                            CASE WHEN gs.updated_at < t.recruit_since THEN gs.updated_at END DESC
+                        LIMIT 1
+                    ) gs ON TRUE
+                    LEFT JOIN LATERAL (
+                        SELECT CASE
+                                   WHEN jsonb_typeof(ph.global_data->'guildRaids'->'total') = 'number'
+                                       THEN (ph.global_data->'guildRaids'->>'total')::bigint
+                                   ELSE NULL
+                               END AS baseline_total,
+                               ph.scraped_at AS baseline_scraped_at
+                        FROM player_data_history ph
+                        WHERE lower(ph.username) = lower(t.wynn_username)
+                          AND jsonb_typeof(ph.global_data->'guildRaids'->'total') = 'number'
+                        ORDER BY
+                            CASE WHEN ph.scraped_at >= t.recruit_since THEN 0 ELSE 1 END,
+                            CASE WHEN ph.scraped_at >= t.recruit_since THEN ph.scraped_at END ASC,
+                            CASE WHEN ph.scraped_at < t.recruit_since THEN ph.scraped_at END DESC
+                        LIMIT 1
+                    ) ph ON TRUE
+                    WHERE t.source_guild_id = $1
+                      AND t.recruit_since IS NOT NULL
+                      AND t.wynn_username IS NOT NULL
+                      AND t.raid_baseline_total IS NULL
+                      AND COALESCE(gs.baseline_total, ph.baseline_total) IS NOT NULL
+                )
+                UPDATE recruit_tracking_state t
+                SET raid_baseline_total = c.baseline_total,
+                    raid_baseline_scraped_at = c.baseline_scraped_at,
+                    updated_at = now()
+                FROM candidates c
+                WHERE t.source_guild_id = c.source_guild_id
+                  AND t.discord_user_id = c.discord_user_id
                   AND t.raid_baseline_total IS NULL
-                  AND ph.baseline_total IS NOT NULL
+                "#,
             )
-            UPDATE recruit_tracking_state t
-            SET raid_baseline_total = c.baseline_total,
-                raid_baseline_scraped_at = c.baseline_scraped_at,
-                updated_at = now()
-            FROM candidates c
-            WHERE t.source_guild_id = c.source_guild_id
-              AND t.discord_user_id = c.discord_user_id
-              AND t.raid_baseline_total IS NULL
-            "#,
-        )
-        .bind(source_guild_id)
-        .execute(db)
-        .await?
-        .rows_affected() as i64
+            .bind(source_guild_id)
+            .execute(db)
+            .await?
+            .rows_affected() as i64
+        } else if guild_snapshot_available {
+            sqlx::query(
+                r#"
+                WITH candidates AS (
+                    SELECT t.source_guild_id
+                         , t.discord_user_id
+                         , gs.baseline_total
+                         , gs.baseline_scraped_at
+                    FROM recruit_tracking_state t
+                    JOIN LATERAL (
+                        SELECT COALESCE(
+                                   NULLIF(gs.guild_data #>> ARRAY['members', 'owner', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
+                                   NULLIF(gs.guild_data #>> ARRAY['members', 'chief', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
+                                   NULLIF(gs.guild_data #>> ARRAY['members', 'strategist', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
+                                   NULLIF(gs.guild_data #>> ARRAY['members', 'captain', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
+                                   NULLIF(gs.guild_data #>> ARRAY['members', 'recruiter', t.wynn_username, 'guildRaids', 'total'], '')::bigint,
+                                   NULLIF(gs.guild_data #>> ARRAY['members', 'recruit', t.wynn_username, 'guildRaids', 'total'], '')::bigint
+                               ) AS baseline_total,
+                               gs.updated_at AS baseline_scraped_at
+                        FROM guild_snapshot gs
+                        WHERE gs.guild_data #> ARRAY['members', 'owner', t.wynn_username] IS NOT NULL
+                           OR gs.guild_data #> ARRAY['members', 'chief', t.wynn_username] IS NOT NULL
+                           OR gs.guild_data #> ARRAY['members', 'strategist', t.wynn_username] IS NOT NULL
+                           OR gs.guild_data #> ARRAY['members', 'captain', t.wynn_username] IS NOT NULL
+                           OR gs.guild_data #> ARRAY['members', 'recruiter', t.wynn_username] IS NOT NULL
+                           OR gs.guild_data #> ARRAY['members', 'recruit', t.wynn_username] IS NOT NULL
+                        ORDER BY
+                            CASE WHEN gs.updated_at >= t.recruit_since THEN 0 ELSE 1 END,
+                            CASE WHEN gs.updated_at >= t.recruit_since THEN gs.updated_at END ASC,
+                            CASE WHEN gs.updated_at < t.recruit_since THEN gs.updated_at END DESC
+                        LIMIT 1
+                    ) gs ON TRUE
+                    WHERE t.source_guild_id = $1
+                      AND t.recruit_since IS NOT NULL
+                      AND t.wynn_username IS NOT NULL
+                      AND t.raid_baseline_total IS NULL
+                      AND gs.baseline_total IS NOT NULL
+                )
+                UPDATE recruit_tracking_state t
+                SET raid_baseline_total = c.baseline_total,
+                    raid_baseline_scraped_at = c.baseline_scraped_at,
+                    updated_at = now()
+                FROM candidates c
+                WHERE t.source_guild_id = c.source_guild_id
+                  AND t.discord_user_id = c.discord_user_id
+                  AND t.raid_baseline_total IS NULL
+                "#,
+            )
+            .bind(source_guild_id)
+            .execute(db)
+            .await?
+            .rows_affected() as i64
+        } else {
+            sqlx::query(
+                r#"
+                WITH candidates AS (
+                    SELECT t.source_guild_id
+                         , t.discord_user_id
+                         , ph.baseline_total
+                         , ph.baseline_scraped_at
+                    FROM recruit_tracking_state t
+                    JOIN LATERAL (
+                        SELECT CASE
+                                   WHEN jsonb_typeof(ph.global_data->'guildRaids'->'total') = 'number'
+                                       THEN (ph.global_data->'guildRaids'->>'total')::bigint
+                                   ELSE NULL
+                               END AS baseline_total,
+                               ph.scraped_at AS baseline_scraped_at
+                        FROM player_data_history ph
+                        WHERE lower(ph.username) = lower(t.wynn_username)
+                          AND jsonb_typeof(ph.global_data->'guildRaids'->'total') = 'number'
+                        ORDER BY
+                            CASE WHEN ph.scraped_at >= t.recruit_since THEN 0 ELSE 1 END,
+                            CASE WHEN ph.scraped_at >= t.recruit_since THEN ph.scraped_at END ASC,
+                            CASE WHEN ph.scraped_at < t.recruit_since THEN ph.scraped_at END DESC
+                        LIMIT 1
+                    ) ph ON TRUE
+                    WHERE t.source_guild_id = $1
+                      AND t.recruit_since IS NOT NULL
+                      AND t.wynn_username IS NOT NULL
+                      AND t.raid_baseline_total IS NULL
+                      AND ph.baseline_total IS NOT NULL
+                )
+                UPDATE recruit_tracking_state t
+                SET raid_baseline_total = c.baseline_total,
+                    raid_baseline_scraped_at = c.baseline_scraped_at,
+                    updated_at = now()
+                FROM candidates c
+                WHERE t.source_guild_id = c.source_guild_id
+                  AND t.discord_user_id = c.discord_user_id
+                  AND t.raid_baseline_total IS NULL
+                "#,
+            )
+            .bind(source_guild_id)
+            .execute(db)
+            .await?
+            .rows_affected() as i64
+        }
     };
 
     let unresolved_rows = (checked_rows - backfilled_rows).max(0);
@@ -2013,6 +2254,18 @@ struct Day4ReviewLinkRow {
     channel_id: i64,
     message_id: i64,
     thread_id: Option<i64>,
+}
+
+#[derive(sqlx::FromRow)]
+struct BackendRaidBaselineRow {
+    baseline_total: Option<i64>,
+    baseline_scraped_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(sqlx::FromRow)]
+struct BackendCurrentRaidTotalRow {
+    username: String,
+    raid_completions: Option<i64>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -2853,7 +3106,8 @@ async fn scan_and_send_alerts_inner(
     state: &MonitorState,
 ) -> Result<()> {
     let source_guild_id = state.cfg.source_guild_id.get() as i64;
-    let candidates = fetch_recruit_alert_candidates(&state.db, source_guild_id).await?;
+    let candidates =
+        fetch_recruit_alert_candidates(&state.db, &state.activity_db, source_guild_id).await?;
 
     let now = chrono::Utc::now();
 
@@ -2864,6 +3118,7 @@ async fn scan_and_send_alerts_inner(
             maybe_send_threshold_alert(
                 http,
                 &state.db,
+                &state.activity_db,
                 &state.cfg,
                 source_guild_id,
                 candidate.discord_user_id,
@@ -2883,6 +3138,7 @@ async fn scan_and_send_alerts_inner(
             maybe_send_threshold_alert(
                 http,
                 &state.db,
+                &state.activity_db,
                 &state.cfg,
                 source_guild_id,
                 candidate.discord_user_id,
@@ -2904,9 +3160,10 @@ async fn scan_and_send_alerts_inner(
 
 async fn fetch_recruit_alert_candidates(
     db: &PgPool,
+    activity_db: &PgPool,
     source_guild_id: i64,
 ) -> Result<Vec<RecruitAlertCandidate>> {
-    if let Err(e) = hydrate_missing_raid_baselines(db, source_guild_id).await {
+    if let Err(e) = hydrate_missing_raid_baselines(db, activity_db, source_guild_id).await {
         tracing::warn!(
             "Failed to hydrate guild raid baselines before candidate fetch for guild {}: {}",
             source_guild_id,
@@ -2914,13 +3171,48 @@ async fn fetch_recruit_alert_candidates(
         );
     }
 
-    let guild_snapshot_available = table_exists(db, "public.guild_snapshot").await;
-    let player_data_available = table_exists(db, "public.player_data").await;
+    let candidate_rows: Vec<RecruitAlertCandidateRow> =
+        if backend_activity_schema_available(activity_db).await {
+            let mut candidate_rows: Vec<RecruitAlertCandidateRow> = sqlx::query_as(
+                r#"
+                SELECT discord_user_id,
+                       recruit_since,
+                       wynn_username,
+                       discord_display_name,
+                       NULL::bigint AS raid_completions,
+                       raid_baseline_total
+                FROM recruit_tracking_state
+                WHERE source_guild_id = $1
+                  AND state = 'recruit'
+                  AND recruit_since IS NOT NULL
+                "#,
+            )
+            .bind(source_guild_id)
+            .fetch_all(db)
+            .await?;
 
-    let candidate_rows: Vec<RecruitAlertCandidateRow> = if guild_snapshot_available
-        && player_data_available
-    {
-        sqlx::query_as(
+            let usernames: Vec<String> = candidate_rows
+                .iter()
+                .filter_map(|row| row.wynn_username.clone())
+                .collect();
+            let current_totals = fetch_backend_current_raid_totals(activity_db, &usernames).await?;
+
+            for row in &mut candidate_rows {
+                row.raid_completions = row
+                    .wynn_username
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|username| !username.is_empty())
+                    .and_then(|username| current_totals.get(&username.to_ascii_lowercase()).copied());
+            }
+
+            candidate_rows
+        } else {
+            let guild_snapshot_available = table_exists(db, "public.guild_snapshot").await;
+            let player_data_available = table_exists(db, "public.player_data").await;
+
+            if guild_snapshot_available && player_data_available {
+                sqlx::query_as(
                 r#"
                 WITH latest_snapshot AS (
                     SELECT guild_data
@@ -2959,12 +3251,12 @@ async fn fetch_recruit_alert_candidates(
                   AND t.state = 'recruit'
                   AND t.recruit_since IS NOT NULL
                 "#,
-            )
-            .bind(source_guild_id)
-            .fetch_all(db)
-            .await?
-    } else if guild_snapshot_available {
-        sqlx::query_as(
+                )
+                .bind(source_guild_id)
+                .fetch_all(db)
+                .await?
+            } else if guild_snapshot_available {
+                sqlx::query_as(
                 r#"
                 WITH latest_snapshot AS (
                     SELECT guild_data
@@ -2993,37 +3285,37 @@ async fn fetch_recruit_alert_candidates(
                   AND t.state = 'recruit'
                   AND t.recruit_since IS NOT NULL
                 "#,
-            )
-            .bind(source_guild_id)
-            .fetch_all(db)
-            .await?
-    } else if player_data_available {
-        sqlx::query_as(
-            r#"
-            SELECT t.discord_user_id, t.recruit_since
-                 , t.wynn_username
-                 , t.discord_display_name
-                 , CASE
-                       WHEN jsonb_typeof(pd.global_data->'guildRaids'->'total') = 'number'
-                           THEN (pd.global_data->'guildRaids'->>'total')::bigint
-                       ELSE NULL
-                   END AS raid_completions
-                 , t.raid_baseline_total
-            FROM recruit_tracking_state t
-            LEFT JOIN player_data pd
-              ON t.wynn_username IS NOT NULL
-             AND lower(pd.username) = lower(t.wynn_username)
-            WHERE t.source_guild_id = $1
-              AND t.state = 'recruit'
-              AND t.recruit_since IS NOT NULL
-            "#,
-        )
-        .bind(source_guild_id)
-        .fetch_all(db)
-        .await?
-    } else {
-        sqlx::query_as(
-            r#"
+                )
+                .bind(source_guild_id)
+                .fetch_all(db)
+                .await?
+            } else if player_data_available {
+                sqlx::query_as(
+                    r#"
+                    SELECT t.discord_user_id, t.recruit_since
+                         , t.wynn_username
+                         , t.discord_display_name
+                         , CASE
+                               WHEN jsonb_typeof(pd.global_data->'guildRaids'->'total') = 'number'
+                                   THEN (pd.global_data->'guildRaids'->>'total')::bigint
+                               ELSE NULL
+                           END AS raid_completions
+                         , t.raid_baseline_total
+                    FROM recruit_tracking_state t
+                    LEFT JOIN player_data pd
+                      ON t.wynn_username IS NOT NULL
+                     AND lower(pd.username) = lower(t.wynn_username)
+                    WHERE t.source_guild_id = $1
+                      AND t.state = 'recruit'
+                      AND t.recruit_since IS NOT NULL
+                    "#,
+                )
+                .bind(source_guild_id)
+                .fetch_all(db)
+                .await?
+            } else {
+                sqlx::query_as(
+                    r#"
                 SELECT discord_user_id, recruit_since
                      , wynn_username
                      , discord_display_name
@@ -3034,11 +3326,12 @@ async fn fetch_recruit_alert_candidates(
                   AND state = 'recruit'
                   AND recruit_since IS NOT NULL
                 "#,
-        )
-        .bind(source_guild_id)
-        .fetch_all(db)
-        .await?
-    };
+                )
+                .bind(source_guild_id)
+                .fetch_all(db)
+                .await?
+            }
+        };
 
     let candidates = candidate_rows
         .into_iter()
@@ -3064,7 +3357,8 @@ async fn run_check_here_preview(
     channel_id: ChannelId,
 ) -> Result<usize> {
     let source_guild_id = state.cfg.source_guild_id.get() as i64;
-    let candidates = fetch_recruit_alert_candidates(&state.db, source_guild_id).await?;
+    let candidates =
+        fetch_recruit_alert_candidates(&state.db, &state.activity_db, source_guild_id).await?;
     let now = chrono::Utc::now();
     let mut sent_count = 0usize;
 
@@ -3190,7 +3484,7 @@ async fn create_day4_review_thread(
 
 async fn post_day4_review_thread_content(
     http: &serenity::http::Http,
-    db: &PgPool,
+    activity_db: &PgPool,
     thread_id: ChannelId,
     plain_name: &str,
     wynn_username: Option<&str>,
@@ -3218,7 +3512,7 @@ async fn post_day4_review_thread_content(
     };
 
     match activity_chart::build_activity_report(
-        db,
+        activity_db,
         wynn_username,
         plain_name,
         cycle_started_at,
@@ -3296,6 +3590,7 @@ async fn post_day4_review_thread_content(
 async fn maybe_send_threshold_alert(
     http: &serenity::http::Http,
     db: &PgPool,
+    activity_db: &PgPool,
     cfg: &MonitorConfig,
     source_guild_id: i64,
     discord_user_id: i64,
@@ -3402,7 +3697,7 @@ async fn maybe_send_threshold_alert(
             if let Some(thread_id) = thread_id {
                 if let Err(err) = post_day4_review_thread_content(
                     http,
-                    db,
+                    activity_db,
                     thread_id,
                     &plain_name,
                     wynn_username,

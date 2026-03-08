@@ -29,11 +29,12 @@ This repo is fully self-managed for homepage data.
   - `player_data_history`
   - `player_poller_state`
   - `guild_snapshot`
-  - `guild_metrics`
-  - `scrape_status`
+- `guild_metrics`
+- `scrape_status`
 - `BOT_DATABASE_URL` or `APP_DATABASE_URL`: recruit monitor tables (can share the same Postgres DB as `DATABASE_URL`)
+- `BOT_ACTIVITY_DATABASE_URL` (optional): recruit graid / war history source; point this at `sequoia-backend` to reuse canonical player snapshots
 
-No runtime reads or writes to `sequoia-backend`, canonical DBs, or `api.seqwawa.com`/`staging.seqwawa.com`.
+By default the repo is self-contained. If `BOT_ACTIVITY_DATABASE_URL` is unset, the bot falls back to the local homepage snapshot tables for graid / war history.
 
 ## Server behavior
 
@@ -81,8 +82,9 @@ Manual values for split stacks:
   - Required: `DATABASE_URL`
 - Bot stack (`docker-compose.coolify.bot.yml`): use `.env.coolify.bot.example`
   - Required: `DISCORD_BOT_TOKEN`, `BOT_DATABASE_URL`, recruit guild/role IDs, and at least one alert destination channel
+  - Optional: `BOT_ACTIVITY_DATABASE_URL` to reuse the `sequoia-backend` snapshot database for graid / war history
 
-`DATABASE_URL` and `BOT_DATABASE_URL` can point to the same Postgres database.
+`DATABASE_URL` and `BOT_DATABASE_URL` can point to the same Postgres database. `BOT_ACTIVITY_DATABASE_URL` can also point at that same DB, or at the existing `sequoia-backend` Postgres service.
 
 ## Coolify deployment with Docker Compose
 
@@ -161,10 +163,12 @@ Run these commands from a machine that can reach your deployed app and database.
 
 # 2) Recruit monitor DB checks (all guilds)
 BOT_DATABASE_URL='postgres://user:pass@host:5432/sequoia_web' \
+BOT_ACTIVITY_DATABASE_URL='postgres://user:pass@host:5432/sequoia' \
 ./scripts/deploy-smoke-test.sh db
 
 # 3) Recruit monitor DB checks (single source guild)
 BOT_DATABASE_URL='postgres://user:pass@host:5432/sequoia_web' \
+BOT_ACTIVITY_DATABASE_URL='postgres://user:pass@host:5432/sequoia' \
 SOURCE_GUILD_ID='123456789012345678' \
 ./scripts/deploy-smoke-test.sh db
 ```
@@ -216,6 +220,7 @@ Trunk proxies `/api/*` to `http://127.0.0.1:3001/api/*`.
 ```bash
 DISCORD_BOT_TOKEN=... \
 BOT_DATABASE_URL=postgres://sequoia:sequoia@localhost:5432/sequoia_app \
+BOT_ACTIVITY_DATABASE_URL=postgres://sequoia:sequoia@localhost:5434/sequoia_web \
 DISCORD_SOURCE_GUILD_ID=... \
 DISCORD_RECRUIT_ROLE_ID=... \
 DISCORD_PROMOTED_ROLE_IDS=... \

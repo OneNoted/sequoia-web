@@ -100,6 +100,16 @@ async fn table_exists(db: &PgPool, table_name: &str) -> bool {
         .unwrap_or(false)
 }
 
+async fn backend_activity_schema_available(db: &PgPool) -> bool {
+    table_exists(db, "public.players").await
+        && table_exists(db, "public.player_snapshots").await
+        && table_exists(db, "public.global_data").await
+}
+
+async fn backend_graid_breakdown_available(db: &PgPool) -> bool {
+    table_exists(db, "public.player_snapshot_guild_raids").await
+}
+
 pub async fn build_activity_report(
     db: &PgPool,
     username: &str,
@@ -107,6 +117,32 @@ pub async fn build_activity_report(
     recruit_since: DateTime<Utc>,
     generated_at: DateTime<Utc>,
 ) -> Result<ActivityReport> {
+    if backend_activity_schema_available(db).await {
+        let rows = fetch_backend_activity_history(db, username, generated_at).await?;
+        let latest_scraped_at = rows.last().map(|row| row.scraped_at);
+
+        return Ok(ActivityReport {
+            display_name: sanitize_label(display_name),
+            recruit_since,
+            generated_at,
+            latest_scraped_at,
+            raids: build_metric_report(
+                "Guild Raids Since Join",
+                recruit_since,
+                generated_at,
+                &rows,
+                |row| row.guild_raid_total,
+            ),
+            wars: build_metric_report(
+                "Wars Since Join",
+                recruit_since,
+                generated_at,
+                &rows,
+                |row| row.wars_total,
+            ),
+        });
+    }
+
     let raid_rows = fetch_guild_raid_history(db, username, generated_at).await?;
     let war_rows: Vec<HistoryRow> = if table_exists(db, "public.player_data_history").await {
         sqlx::query_as(
@@ -160,6 +196,52 @@ pub async fn build_activity_report(
             |row| row.wars_total,
         ),
     })
+}
+
+async fn fetch_backend_activity_history(
+    db: &PgPool,
+    username: &str,
+    generated_at: DateTime<Utc>,
+) -> Result<Vec<HistoryRow>> {
+    let query = if backend_graid_breakdown_available(db).await {
+        r#"
+        SELECT ps.created_at AS scraped_at,
+               COALESCE(SUM(psgr.total_count)::bigint, gd.guild_raids::bigint) AS guild_raid_total,
+               gd.wars::bigint AS wars_total
+        FROM players p
+        JOIN player_snapshots ps
+          ON ps.player_uuid = p.uuid
+        LEFT JOIN global_data gd
+          ON gd.player_snapshot_id = ps.id
+        LEFT JOIN player_snapshot_guild_raids psgr
+          ON psgr.player_snapshot_id = ps.id
+        WHERE lower(p.username) = lower($1)
+          AND ps.created_at <= $2
+        GROUP BY ps.id, ps.created_at, gd.guild_raids, gd.wars
+        ORDER BY ps.created_at ASC, ps.id ASC
+        "#
+    } else {
+        r#"
+        SELECT ps.created_at AS scraped_at,
+               gd.guild_raids::bigint AS guild_raid_total,
+               gd.wars::bigint AS wars_total
+        FROM players p
+        JOIN player_snapshots ps
+          ON ps.player_uuid = p.uuid
+        LEFT JOIN global_data gd
+          ON gd.player_snapshot_id = ps.id
+        WHERE lower(p.username) = lower($1)
+          AND ps.created_at <= $2
+        ORDER BY ps.created_at ASC, ps.id ASC
+        "#
+    };
+
+    sqlx::query_as(query)
+        .bind(username)
+        .bind(generated_at)
+        .fetch_all(db)
+        .await
+        .with_context(|| format!("failed to fetch backend activity history for {username}"))
 }
 
 async fn fetch_guild_raid_history(
