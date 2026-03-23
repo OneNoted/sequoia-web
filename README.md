@@ -33,6 +33,7 @@ Default ports:
 - Mutable Discord bot settings are now managed through Discord slash commands under `/config`.
 - The runtime-managed settings are editor roles, guide channels, and the audit channel.
 - `EDITOR_ROLE_IDS`, `GUIDES_CHANNEL_IDS`, and `AUDIT_CHANNEL_ID` remain supported as bootstrap fallbacks until `/config` writes the persisted runtime config row.
+- The server resolves the effective runtime config, so those bootstrap fallback values must be available to the server process during migration.
 - The bot still requires immutable env config such as `DISCORD_BOT_TOKEN`, `DISCORD_GUILD_ID`, `API_BASE_URL`, and `INTERNAL_BOT_TOKEN`.
 
 ## Production (Docker Compose)

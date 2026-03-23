@@ -36,6 +36,7 @@ services:
       GUIDES_CHANNEL_IDS: ${GUIDES_CHANNEL_IDS}
       AUDIT_CHANNEL_ID: ${AUDIT_CHANNEL_ID}
       FRONTEND_URL: ${FRONTEND_URL}
+      INTERNAL_BOT_TOKEN: ${INTERNAL_BOT_TOKEN}
       RUST_LOG: sequoia_home_server=info
       UPLOAD_DIR: /app/uploads
     volumes:
