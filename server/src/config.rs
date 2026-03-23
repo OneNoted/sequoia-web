@@ -26,6 +26,10 @@ pub struct Config {
     pub session_secret: String,
     // Editor role IDs (comma-separated)
     pub editor_role_ids: Vec<String>,
+    // Guides channel IDs (comma-separated)
+    pub guides_channel_ids: Vec<String>,
+    // Audit channel ID
+    pub audit_channel_id: Option<String>,
     // Frontend URL for redirects (e.g. http://localhost:5000 in dev)
     pub frontend_url: String,
     // Static bearer token used by internal bot APIs
@@ -41,8 +45,9 @@ const DEFAULT_SESSION_SECRET: &str =
 
 impl Config {
     pub fn from_env() -> Self {
-        let editor_role_ids =
-            parse_editor_role_ids(&env::var("EDITOR_ROLE_IDS").unwrap_or_default());
+        let editor_role_ids = parse_string_list(&env::var("EDITOR_ROLE_IDS").unwrap_or_default());
+        let guides_channel_ids =
+            parse_string_list(&env::var("GUIDES_CHANNEL_IDS").unwrap_or_default());
 
         let environment = parse_environment(&env::var("ENVIRONMENT").unwrap_or_default());
 
@@ -67,6 +72,10 @@ impl Config {
             session_secret: env::var("SESSION_SECRET")
                 .unwrap_or_else(|_| DEFAULT_SESSION_SECRET.into()),
             editor_role_ids,
+            guides_channel_ids,
+            audit_channel_id: parse_optional_string(
+                &env::var("AUDIT_CHANNEL_ID").unwrap_or_default(),
+            ),
             frontend_url: env::var("FRONTEND_URL")
                 .unwrap_or_else(|_| "http://localhost:5000".into()),
             internal_bot_token: env::var("INTERNAL_BOT_TOKEN").unwrap_or_default(),
@@ -102,9 +111,6 @@ impl Config {
         if self.discord_guild_id.is_empty() {
             errors.push("DISCORD_GUILD_ID is required in production");
         }
-        if self.editor_role_ids.is_empty() {
-            errors.push("EDITOR_ROLE_IDS is required in production");
-        }
         if !self.frontend_url.starts_with("https://") {
             errors.push("FRONTEND_URL must start with https:// in production");
         }
@@ -121,11 +127,20 @@ impl Config {
     }
 }
 
-fn parse_editor_role_ids(raw: &str) -> Vec<String> {
+fn parse_string_list(raw: &str) -> Vec<String> {
     raw.split(',')
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect()
+}
+
+fn parse_optional_string(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
 }
 
 fn parse_environment(raw: &str) -> Environment {
@@ -151,6 +166,8 @@ mod tests {
             discord_guild_id: "guild-id".to_string(),
             session_secret: "a".repeat(64),
             editor_role_ids: vec!["role-1".to_string()],
+            guides_channel_ids: vec!["channel-1".to_string()],
+            audit_channel_id: Some("audit-1".to_string()),
             frontend_url: "https://example.com".to_string(),
             internal_bot_token: "internal-token".to_string(),
             upload_dir: "./uploads".to_string(),
@@ -159,14 +176,20 @@ mod tests {
     }
 
     #[test]
-    fn parse_editor_role_ids_trims_and_drops_empty_values() {
-        let roles = parse_editor_role_ids(" role-a,role-b ,, role-c, ");
+    fn parse_string_list_trims_and_drops_empty_values() {
+        let roles = parse_string_list(" role-a,role-b ,, role-c, ");
         assert_eq!(roles, vec!["role-a", "role-b", "role-c"]);
     }
 
     #[test]
-    fn parse_editor_role_ids_empty_input_returns_empty_vec() {
-        assert!(parse_editor_role_ids("").is_empty());
+    fn parse_string_list_empty_input_returns_empty_vec() {
+        assert!(parse_string_list("").is_empty());
+    }
+
+    #[test]
+    fn parse_optional_string_trims_and_handles_blank() {
+        assert_eq!(parse_optional_string("  value "), Some("value".to_string()));
+        assert_eq!(parse_optional_string(""), None);
     }
 
     #[test]
@@ -214,5 +237,12 @@ mod tests {
         assert!(panic_msg.contains(
             "SESSION_SECRET must be set to a unique value of at least 64 bytes in production"
         ));
+    }
+
+    #[test]
+    fn validate_production_allows_empty_editor_role_fallbacks() {
+        let mut cfg = base_production_config();
+        cfg.editor_role_ids.clear();
+        cfg.validate_production();
     }
 }

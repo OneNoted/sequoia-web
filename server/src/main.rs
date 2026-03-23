@@ -3,6 +3,7 @@ mod config;
 mod internal;
 mod items;
 mod routes;
+mod runtime_config;
 mod services;
 mod state;
 mod wiki;
@@ -22,6 +23,7 @@ use tower_sessions::{Expiry, SessionManagerLayer};
 use tower_sessions_sqlx_store::PostgresStore;
 
 use crate::config::Config;
+use crate::runtime_config::DiscordRuntimeConfigFallback;
 use crate::state::AppState;
 
 #[tokio::main]
@@ -62,6 +64,7 @@ async fn main() {
         include_str!("../migrations/007_player_poller_state.sql"),
         include_str!("../migrations/008_crafting_data.sql"),
         include_str!("../migrations/009_builder_datasets.sql"),
+        include_str!("../migrations/010_discord_runtime_config.sql"),
     ] {
         for statement in migration.split(';') {
             let trimmed = statement.trim();
@@ -107,7 +110,12 @@ async fn main() {
         db: db.clone(),
         oauth_client,
         discord_guild_id: config.discord_guild_id.clone(),
-        editor_role_ids: config.editor_role_ids.clone(),
+        runtime_config_fallback: DiscordRuntimeConfigFallback {
+            guild_id: config.discord_guild_id.clone(),
+            editor_role_ids: config.editor_role_ids.clone(),
+            guides_channel_ids: config.guides_channel_ids.clone(),
+            audit_channel_id: config.audit_channel_id.clone(),
+        },
         frontend_url: config.frontend_url.clone(),
         internal_bot_token: config.internal_bot_token.clone(),
         upload_dir: config.upload_dir.clone(),

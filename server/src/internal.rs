@@ -6,14 +6,20 @@ use axum::{Json, Router};
 use serde::Deserialize;
 
 use sequoia_home_shared::{
-    GuideActor, GuideArticleDetail, GuideArticleSummary, GuideRevision, InternalCreateGuideRequest,
-    InternalUpdateGuideRequest, SiteHealthResponse, SiteStatusResponse,
+    DiscordRuntimeConfigSource, GetDiscordRuntimeConfigResponse, GuideActor, GuideArticleDetail,
+    GuideArticleSummary, GuideRevision, InternalCreateGuideRequest, InternalUpdateGuideRequest,
+    ReplaceDiscordRuntimeConfigRequest, SiteHealthResponse, SiteStatusResponse,
 };
 
+use crate::runtime_config::{get_effective_runtime_config, replace_runtime_config};
 use crate::state::AppState;
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route(
+            "/discord-config",
+            get(get_discord_config).put(put_discord_config),
+        )
         .nest("/guides", guides_router())
         .nest("/site", site_router())
 }
@@ -137,8 +143,9 @@ async fn create_guide(
     State(state): State<AppState>,
     Json(body): Json<InternalCreateGuideRequest>,
 ) -> Result<Json<GuideArticleDetail>, StatusCode> {
+    let (runtime_config, _) = get_effective_runtime_config(&state).await?;
     if !can_actor_edit(
-        &state.editor_role_ids,
+        &runtime_config.editor_role_ids,
         &state.discord_guild_id,
         &body.actor.roles,
     ) {
@@ -201,8 +208,9 @@ async fn update_guide(
     Path(slug): Path<String>,
     Json(body): Json<InternalUpdateGuideRequest>,
 ) -> Result<Json<GuideArticleDetail>, StatusCode> {
+    let (runtime_config, _) = get_effective_runtime_config(&state).await?;
     if !can_actor_edit(
-        &state.editor_role_ids,
+        &runtime_config.editor_role_ids,
         &state.discord_guild_id,
         &body.actor.roles,
     ) {
@@ -377,6 +385,26 @@ async fn site_status(
             }),
         ),
     }
+}
+
+async fn get_discord_config(
+    _auth: InternalAuth,
+    State(state): State<AppState>,
+) -> Result<Json<GetDiscordRuntimeConfigResponse>, StatusCode> {
+    let (config, source) = get_effective_runtime_config(&state).await?;
+    Ok(Json(GetDiscordRuntimeConfigResponse { config, source }))
+}
+
+async fn put_discord_config(
+    _auth: InternalAuth,
+    State(state): State<AppState>,
+    Json(body): Json<ReplaceDiscordRuntimeConfigRequest>,
+) -> Result<Json<GetDiscordRuntimeConfigResponse>, StatusCode> {
+    let config = replace_runtime_config(&state, &body).await?;
+    Ok(Json(GetDiscordRuntimeConfigResponse {
+        config,
+        source: DiscordRuntimeConfigSource::Database,
+    }))
 }
 
 fn can_actor_edit(editor_role_ids: &[String], discord_guild_id: &str, roles: &[String]) -> bool {

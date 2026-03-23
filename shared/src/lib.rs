@@ -160,3 +160,30 @@ pub struct SiteStatusResponse {
     pub users_count: i64,
     pub db_ok: bool,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DiscordRuntimeConfig {
+    pub guild_id: String,
+    pub editor_role_ids: Vec<String>,
+    pub guides_channel_ids: Vec<String>,
+    pub audit_channel_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum DiscordRuntimeConfigSource {
+    Database,
+    Environment,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GetDiscordRuntimeConfigResponse {
+    pub config: DiscordRuntimeConfig,
+    pub source: DiscordRuntimeConfigSource,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReplaceDiscordRuntimeConfigRequest {
+    pub editor_role_ids: Vec<String>,
+    pub guides_channel_ids: Vec<String>,
+    pub audit_channel_id: Option<String>,
+}

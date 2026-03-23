@@ -22,6 +22,7 @@ use tower_sessions::Session;
 use sequoia_home_shared::UserInfo;
 
 use crate::config::Environment;
+use crate::runtime_config::get_effective_runtime_config;
 use crate::state::AppState;
 
 const DISCORD_AUTH_URL: &str = "https://discord.com/api/oauth2/authorize";
@@ -352,13 +353,15 @@ async fn lookup_user(state: &AppState, discord_id: &str) -> Result<UserInfo, Sta
     .ok_or(StatusCode::UNAUTHORIZED)?;
 
     let user_roles: Vec<String> = serde_json::from_value(row.roles.clone()).unwrap_or_default();
+    let (runtime_config, _) = get_effective_runtime_config(state).await?;
 
     // In dev mode (no guild configured), grant edit to everyone.
     // In production, check if user has any of the configured editor role IDs.
-    let can_edit = if state.editor_role_ids.is_empty() && state.discord_guild_id.is_empty() {
+    let can_edit = if runtime_config.editor_role_ids.is_empty() && state.discord_guild_id.is_empty()
+    {
         true
     } else {
-        state
+        runtime_config
             .editor_role_ids
             .iter()
             .any(|role_id| user_roles.contains(role_id))
