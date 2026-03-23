@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serenity::all::{CommandOptionType, CreateCommand, CreateCommandOption, GuildId, Permissions};
 use serenity::prelude::Context as DiscordContext;
 
@@ -625,12 +625,16 @@ pub async fn sync_guild_commands(
         .collect::<HashSet<_>>();
 
     for guild_id in known_guild_ids.iter().copied() {
+        if source_guild_ids.contains(&guild_id) {
+            // Source guilds host recruit/member tracking only. Best-effort command clearing
+            // can be handled separately without blocking the scheduler.
+            continue;
+        }
         let commands = commands_for_guild(guild_id, profiles, &admin_command, &source_guild_ids);
 
-        guild_id
-            .set_commands(&ctx.http, commands)
-            .await
-            .with_context(|| format!("failed to register commands for guild {guild_id}"))?;
+        if let Err(err) = guild_id.set_commands(&ctx.http, commands).await {
+            tracing::warn!("Failed to register commands for guild {guild_id}: {err}");
+        }
     }
 
     // Clean ops guilds that might not have been in ready.guilds when the cache first loaded.
@@ -641,10 +645,9 @@ pub async fn sync_guild_commands(
         if let Some(profile) = profiles.iter().find(|profile| profile.ops_guild_id == guild_id) {
             let mut commands = vec![admin_command.clone()];
             commands.extend(build_operator_commands(profile));
-            guild_id
-                .set_commands(&ctx.http, commands)
-                .await
-                .with_context(|| format!("failed to register commands for ops guild {guild_id}"))?;
+            if let Err(err) = guild_id.set_commands(&ctx.http, commands).await {
+                tracing::warn!("Failed to register commands for ops guild {guild_id}: {err}");
+            }
         }
     }
 
