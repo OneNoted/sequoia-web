@@ -103,7 +103,39 @@ check_db() {
   psql "$db_url" -v ON_ERROR_STOP=1 <<SQL
 \\pset pager off
 \\echo
-\\echo [1/4] Tracking state counts
+\\echo [1/7] Managed bot profiles
+SELECT
+  id,
+  ops_guild_id,
+  source_guild_id,
+  enabled,
+  wynn_guild_name,
+  scan_interval_secs,
+  full_sync_interval_secs
+FROM bot_profiles
+WHERE TRUE $where_clause
+ORDER BY id;
+
+\\echo
+\\echo [2/7] Reminder rules
+SELECT
+  r.profile_id,
+  p.source_guild_id,
+  r.rule_key,
+  r.enabled,
+  r.sort_order,
+  r.offset_minutes,
+  r.destination_channel_id,
+  r.ping_role_id,
+  r.message_variant,
+  r.create_review_thread
+FROM bot_profile_reminder_rules r
+JOIN bot_profiles p ON p.id = r.profile_id
+WHERE TRUE $where_clause
+ORDER BY r.profile_id, r.sort_order, r.offset_minutes, r.id;
+
+\\echo
+\\echo [3/7] Tracking state counts
 SELECT state, count(*)
 FROM recruit_tracking_state
 WHERE TRUE $where_clause
@@ -111,7 +143,7 @@ GROUP BY state
 ORDER BY state;
 
 \\echo
-\\echo [2/4] Active recruit aging summary
+\\echo [4/7] Active recruit aging summary
 SELECT
   count(*) FILTER (WHERE state = 'recruit') AS active_recruits,
   count(*) FILTER (WHERE state = 'recruit' AND recruit_since IS NULL) AS unmatched_name_or_missing_join,
@@ -121,7 +153,7 @@ FROM recruit_tracking_state
 WHERE TRUE $where_clause;
 
 \\echo
-\\echo [3/4] Alert events by threshold
+\\echo [5/7] Alert events by threshold
 SELECT
   threshold_days,
   count(*) AS sent_count,
@@ -132,12 +164,32 @@ GROUP BY threshold_days
 ORDER BY threshold_days;
 
 \\echo
-\\echo [4/4] Latest 10 alert events
+\\echo [6/7] Latest 10 rule-based alert events
+SELECT
+  profile_id,
+  discord_user_id,
+  rule_key,
+  rule_offset_minutes,
+  message_variant,
+  sent_at,
+  thread_id
+FROM recruit_alert_events
+WHERE TRUE $where_clause
+  AND profile_id IS NOT NULL
+ORDER BY sent_at DESC
+LIMIT 10;
+
+\\echo
+\\echo [7/7] Latest 10 alert events
 SELECT
   discord_user_id,
   threshold_days,
+  rule_key,
+  rule_offset_minutes,
+  message_variant,
   sent_at,
-  message_id
+  message_id,
+  thread_id
 FROM recruit_alert_events
 WHERE TRUE $where_clause
 ORDER BY sent_at DESC
