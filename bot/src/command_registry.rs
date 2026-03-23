@@ -216,6 +216,12 @@ pub fn build_admin_command() -> CreateCommand {
                 )
                 .required(true),
             )
+            .add_sub_option(string_choice_option(
+                "message_variant",
+                "Reminder or escalation presentation",
+                &[("Reminder", "reminder"), ("Escalation", "escalation")],
+                true,
+            ))
             .add_sub_option(
                 CreateCommandOption::new(
                     CommandOptionType::Role,
@@ -224,12 +230,6 @@ pub fn build_admin_command() -> CreateCommand {
                 )
                 .required(false),
             )
-            .add_sub_option(string_choice_option(
-                "message_variant",
-                "Reminder or escalation presentation",
-                &[("Reminder", "reminder"), ("Escalation", "escalation")],
-                true,
-            ))
             .add_sub_option(
                 CreateCommandOption::new(
                     CommandOptionType::Boolean,
@@ -730,6 +730,43 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn admin_rules_add_places_required_options_before_optional_ones() {
+        let command = serde_json::to_value(build_admin_command())
+            .expect("admin command should serialize");
+        let options = command["options"]
+            .as_array()
+            .expect("admin command should include top-level options");
+        let rules_group = options
+            .iter()
+            .find(|option| option["name"] == "rules")
+            .expect("rules group should exist");
+        let rule_subcommands = rules_group["options"]
+            .as_array()
+            .expect("rules group should include subcommands");
+        let add_rule = rule_subcommands
+            .iter()
+            .find(|option| option["name"] == "add")
+            .expect("rules add should exist");
+        let add_options = add_rule["options"]
+            .as_array()
+            .expect("rules add should include options");
+
+        let mut seen_optional = false;
+        for option in add_options {
+            let required = option["required"].as_bool().unwrap_or(false);
+            if required {
+                assert!(
+                    !seen_optional,
+                    "required option {} appears after an optional option",
+                    option["name"].as_str().unwrap_or("<unknown>")
+                );
+            } else {
+                seen_optional = true;
+            }
+        }
     }
 
     #[test]
