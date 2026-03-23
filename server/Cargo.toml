@@ -1,7 +1,7 @@
 [package]
 name = "sequoia-home-server"
-version = "0.1.0"
-edition = "2024"
+edition.workspace = true
+version.workspace = true
 
 [[bin]]
 name = "sequoia-home-server"
@@ -9,17 +9,19 @@ path = "src/main.rs"
 
 [dependencies]
 sequoia-home-shared = { path = "../shared" }
-axum = "0.8"
+axum = { version = "0.8", features = ["multipart"] }
 tokio = { version = "1", features = ["full"] }
-anyhow = "1"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "json", "chrono", "derive", "uuid"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "json", "chrono", "derive"] }
 reqwest = { version = "0.12", features = ["json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tower-http = { version = "0.6", features = ["fs", "cors", "compression-br", "compression-gzip"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["fs", "cors"] }
+tower-sessions = { version = "0.14", features = ["signed"] }
+tower-sessions-sqlx-store = { version = "0.15", default-features = false, features = ["postgres"] }
+oauth2 = { version = "5", features = ["reqwest"] }
+rand = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 chrono = { version = "0.4", features = ["serde"] }
-chrono-tz = "0.10"
-futures = "0.3"
 uuid = { version = "1", features = ["v4"] }

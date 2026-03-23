@@ -1,0 +1,6 @@
+[advisories]
+ignore = [
+  # Applies to SQLx's optional MySQL path (rsa), which is not enabled in this project.
+  # Track upstream for a real fix and remove this exception once available.
+  "RUSTSEC-2023-0071",
+]

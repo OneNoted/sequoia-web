@@ -1,0 +1,8 @@
+# Officer bios — fetched at runtime, no recompile needed.
+# Add/edit entries here and they appear on the site automatically.
+
+[officers.Amber]
+display_name = "Amber"
+title = "Guild Owner"
+statement = "Sequoia stands as a home for adventurers who value community above all."
+highlight = true

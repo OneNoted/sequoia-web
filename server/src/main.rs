@@ -1,21 +1,29 @@
+mod auth;
 mod config;
+mod internal;
+mod items;
 mod routes;
+mod runtime_config;
 mod services;
 mod state;
+mod wiki;
 
+use axum::extract::DefaultBodyLimit;
+use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::Response;
 use axum::routing::get;
 use axum::{Json, Router};
-use axum::{
-    body::Body,
-    http::{HeaderValue, StatusCode, header},
-    response::Response,
-};
 use sqlx::postgres::PgPoolOptions;
-use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
+use tower_sessions::cookie::time::Duration;
+use tower_sessions::cookie::{Key, SameSite};
+use tower_sessions::{Expiry, SessionManagerLayer};
+use tower_sessions_sqlx_store::PostgresStore;
 
 use crate::config::Config;
+use crate::runtime_config::DiscordRuntimeConfigFallback;
 use crate::state::AppState;
 
 #[tokio::main]
@@ -28,21 +36,35 @@ async fn main() {
         .init();
 
     let config = Config::from_env();
+    let is_prod = config.environment.is_production();
 
+    if !config.discord_redirect_uri.contains("/api/auth/callback") {
+        tracing::warn!(
+            "DISCORD_REDIRECT_URI does not point to /api/auth/callback: {}",
+            config.discord_redirect_uri
+        );
+    }
+
+    // Connect to Postgres
     let db = PgPoolOptions::new()
-        .max_connections(config.database_max_connections)
-        .min_connections(config.database_min_connections)
-        .acquire_timeout(std::time::Duration::from_secs(10))
+        .max_connections(5)
         .connect(&config.database_url)
         .await
         .expect("Failed to connect to database");
 
+    // Run migrations (split on ';' since sqlx doesn't support multi-statement queries)
     tracing::info!("Running migrations...");
     for migration in &[
         include_str!("../migrations/001_player_data.sql"),
+        include_str!("../migrations/002_users.sql"),
+        include_str!("../migrations/003_wiki.sql"),
+        include_str!("../migrations/004_wynn_items.sql"),
+        include_str!("../migrations/005_aspect_icons.sql"),
+        include_str!("../migrations/006_guide_command_audit.sql"),
         include_str!("../migrations/007_player_poller_state.sql"),
-        include_str!("../migrations/011_guild_snapshot.sql"),
-        include_str!("../migrations/012_scrape_pipeline.sql"),
+        include_str!("../migrations/008_crafting_data.sql"),
+        include_str!("../migrations/009_builder_datasets.sql"),
+        include_str!("../migrations/010_discord_runtime_config.sql"),
     ] {
         for statement in migration.split(';') {
             let trimmed = statement.trim();
@@ -56,84 +78,130 @@ async fn main() {
         }
     }
 
-    let state = AppState { db: db.clone() };
+    // Session store
+    let session_store = PostgresStore::new(db.clone());
+    session_store
+        .migrate()
+        .await
+        .expect("Failed to migrate session store");
+    let session_key = Key::try_from(config.session_secret.as_bytes())
+        .expect("SESSION_SECRET must be at least 64 bytes to sign session cookies");
 
+    let session_layer = SessionManagerLayer::new(session_store)
+        .with_signed(session_key)
+        .with_expiry(Expiry::OnInactivity(Duration::days(7)))
+        .with_secure(is_prod)
+        .with_same_site(SameSite::Lax)
+        .with_http_only(true);
+
+    // OAuth client
+    let oauth_client = auth::build_oauth_client(
+        &config.discord_client_id,
+        &config.discord_client_secret,
+        &config.discord_redirect_uri,
+    );
+
+    // Ensure upload directory exists
+    tokio::fs::create_dir_all(&config.upload_dir)
+        .await
+        .expect("Failed to create upload directory");
+
+    let state = AppState {
+        db: db.clone(),
+        oauth_client,
+        discord_guild_id: config.discord_guild_id.clone(),
+        runtime_config_fallback: DiscordRuntimeConfigFallback {
+            guild_id: config.discord_guild_id.clone(),
+            editor_role_ids: config.editor_role_ids.clone(),
+            guides_channel_ids: config.guides_channel_ids.clone(),
+            audit_channel_id: config.audit_channel_id.clone(),
+        },
+        frontend_url: config.frontend_url.clone(),
+        internal_bot_token: config.internal_bot_token.clone(),
+        upload_dir: config.upload_dir.clone(),
+        environment: config.environment,
+    };
+
+    // Start background pollers
     let poll_db = db.clone();
-    let poller_config = services::player_poller::PollerConfig::from(&config);
+    let poll_interval = config.poll_interval_secs;
     tokio::spawn(async move {
-        services::player_poller::start_poller(poll_db, poller_config).await;
+        services::player_poller::start_poller(poll_db, poll_interval).await;
     });
 
+    let sync_db = db.clone();
+    tokio::spawn(async move {
+        services::item_syncer::start_syncer(sync_db).await;
+    });
+
+    // CORS
+    let cors_layer = if is_prod {
+        CorsLayer::new()
+            .allow_origin(
+                config
+                    .frontend_url
+                    .parse::<HeaderValue>()
+                    .expect("Invalid FRONTEND_URL for CORS origin"),
+            )
+            .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
+            .allow_headers([
+                axum::http::header::CONTENT_TYPE,
+                axum::http::header::AUTHORIZATION,
+            ])
+            .allow_credentials(true)
+    } else {
+        CorsLayer::permissive()
+    };
+
+    // Health endpoint
     let health_db = db.clone();
+
+    // Build router
     let api_routes = Router::new()
         .route("/players", get(routes::get_players))
         .route("/players/{username}", get(routes::get_player))
+        .nest("/auth", auth::router(config.environment))
+        .nest("/wiki", wiki::router())
+        .nest("/guides", wiki::router())
+        .nest("/internal", internal::router())
+        .route("/items", get(items::search_items))
+        .route("/items/all", get(items::get_all_items))
+        .route("/items/{name}", get(items::get_item))
+        .route("/aspects", get(items::search_aspects))
+        .route("/crafting/recipes", get(items::get_crafting_recipes))
         .route(
-            "/member-head/{username}/{uuid}/{size}",
-            get(routes::get_member_head),
+            "/crafting/ingredients",
+            get(items::get_crafting_ingredients),
         )
-        .route("/guild", get(routes::get_guild))
-        .route("/scrape-status", get(routes::get_scrape_status))
-        .route(
-            "/guild/raid-completions",
-            get(routes::get_guild_raid_completions),
-        )
+        .route("/builder/tomes", get(items::get_builder_tomes))
+        .route("/builder/aspects", get(items::get_builder_aspects))
+        .route("/builder/atree", get(items::get_builder_atree))
+        .route("/builder/sets", get(items::get_builder_sets))
+        .route("/builder/majids", get(items::get_builder_majids))
+        .route("/builder/wb-map", get(items::get_builder_wb_map))
         .route(
             "/health",
             get(move || {
                 let db = health_db.clone();
                 async move { health_check(db).await }
             }),
-        );
+        )
+        .layer(middleware::from_fn_with_state(
+            config.frontend_url.clone(),
+            enforce_same_origin_for_writes,
+        ));
 
+    // SPA fallback: serve index.html for all non-API, non-asset routes
     let index_path = format!("{}/index.html", &config.client_dist_dir);
-    let officers_toml_path = format!("{}/officers.toml", &config.client_dist_dir);
     let spa_fallback = ServeDir::new(&config.client_dist_dir).fallback(ServeFile::new(&index_path));
-
-    let cors = if let Some(frontend_url) = &config.frontend_url {
-        if config.environment.is_production() {
-            match frontend_url.parse::<axum::http::HeaderValue>() {
-                Ok(origin) => CorsLayer::new().allow_origin(origin),
-                Err(_) => {
-                    tracing::warn!("Invalid FRONTEND_URL value for CORS: {frontend_url}");
-                    CorsLayer::permissive()
-                }
-            }
-        } else {
-            CorsLayer::permissive()
-        }
-    } else {
-        CorsLayer::permissive()
-    };
 
     let app = Router::new()
         .nest("/api", api_routes)
-        .route(
-            "/",
-            get({
-                let index_path = index_path.clone();
-                move || serve_static_text_file(index_path.clone(), "text/html; charset=utf-8")
-            }),
-        )
-        .route(
-            "/index.html",
-            get({
-                let index_path = index_path.clone();
-                move || serve_static_text_file(index_path.clone(), "text/html; charset=utf-8")
-            }),
-        )
-        .route(
-            "/officers.toml",
-            get({
-                let officers_toml_path = officers_toml_path.clone();
-                move || {
-                    serve_static_text_file(officers_toml_path.clone(), "text/x-toml; charset=utf-8")
-                }
-            }),
-        )
         .fallback_service(spa_fallback)
-        .layer(CompressionLayer::new())
-        .layer(cors)
+        .layer(middleware::from_fn_with_state(is_prod, security_headers))
+        .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
+        .layer(cors_layer)
+        .layer(session_layer)
         .with_state(state);
 
     let addr = format!("0.0.0.0:{}", config.port);
@@ -145,6 +213,64 @@ async fn main() {
     axum::serve(listener, app).await.unwrap();
 }
 
+async fn security_headers(
+    axum::extract::State(is_prod): axum::extract::State<bool>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+
+    headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        "referrer-policy",
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+    if is_prod {
+        headers.insert(
+            "strict-transport-security",
+            HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+        );
+    }
+
+    response
+}
+
+async fn enforce_same_origin_for_writes(
+    axum::extract::State(frontend_origin): axum::extract::State<String>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let method = request.method();
+    let is_write = matches!(
+        method,
+        &Method::POST | &Method::PUT | &Method::PATCH | &Method::DELETE
+    );
+    if !is_write {
+        return Ok(next.run(request).await);
+    }
+
+    if let Some(fetch_site) = request.headers().get("sec-fetch-site") {
+        let fetch_site = fetch_site.to_str().map_err(|_| StatusCode::FORBIDDEN)?;
+        if fetch_site.eq_ignore_ascii_case("cross-site") {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+
+    if let Some(origin) = request.headers().get(header::ORIGIN) {
+        let origin = origin.to_str().map_err(|_| StatusCode::FORBIDDEN)?;
+        if origin != frontend_origin {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+
+    Ok(next.run(request).await)
+}
+
 async fn health_check(db: sqlx::PgPool) -> axum::response::Result<Json<serde_json::Value>> {
     sqlx::query("SELECT 1")
         .execute(&db)
@@ -152,23 +278,4 @@ async fn health_check(db: sqlx::PgPool) -> axum::response::Result<Json<serde_jso
         .map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
 
     Ok(Json(serde_json::json!({ "status": "ok" })))
-}
-
-async fn serve_static_text_file(
-    path: String,
-    content_type: &'static str,
-) -> Result<Response, StatusCode> {
-    let body = tokio::fs::read(path)
-        .await
-        .map_err(|_| StatusCode::NOT_FOUND)?;
-
-    let mut response = Response::new(Body::from(body));
-    response
-        .headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-cache, max-age=0, must-revalidate"),
-    );
-    Ok(response)
 }

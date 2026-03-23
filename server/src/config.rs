@@ -14,80 +14,132 @@ impl Environment {
 
 pub struct Config {
     pub database_url: String,
-    pub database_max_connections: u32,
-    pub database_min_connections: u32,
     pub port: u16,
     pub client_dist_dir: String,
-    pub guild_poll_interval_secs: u64,
-    pub player_full_sweep_interval_secs: u64,
-    pub scrape_timezone: String,
-    pub player_successes_per_minute: u32,
-    pub player_attempts_per_minute: u32,
-    pub player_max_concurrency: usize,
-    pub player_max_retries: u32,
-    pub retention_days: u32,
-    pub retention_hour_local: u32,
-    pub retention_minute_local: u32,
-    pub frontend_url: Option<String>,
+    pub poll_interval_secs: u64,
+    // Discord OAuth
+    pub discord_client_id: String,
+    pub discord_client_secret: String,
+    pub discord_redirect_uri: String,
+    pub discord_guild_id: String,
+    // Session
+    pub session_secret: String,
+    // Editor role IDs (comma-separated)
+    pub editor_role_ids: Vec<String>,
+    // Guides channel IDs (comma-separated)
+    pub guides_channel_ids: Vec<String>,
+    // Audit channel ID
+    pub audit_channel_id: Option<String>,
+    // Frontend URL for redirects (e.g. http://localhost:5000 in dev)
+    pub frontend_url: String,
+    // Static bearer token used by internal bot APIs
+    pub internal_bot_token: String,
+    // Directory for uploaded images
+    pub upload_dir: String,
+    // Runtime environment
     pub environment: Environment,
 }
 
+const DEFAULT_SESSION_SECRET: &str =
+    "change-me-in-production-this-is-a-longer-64-byte-minimum-secret-key-value!";
+
 impl Config {
     pub fn from_env() -> Self {
+        let editor_role_ids = parse_string_list(&env::var("EDITOR_ROLE_IDS").unwrap_or_default());
+        let guides_channel_ids =
+            parse_string_list(&env::var("GUIDES_CHANNEL_IDS").unwrap_or_default());
+
         let environment = parse_environment(&env::var("ENVIRONMENT").unwrap_or_default());
 
-        let frontend_url = env::var("FRONTEND_URL")
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty());
-
-        Self {
+        let config = Self {
             database_url: env::var("DATABASE_URL")
-                .unwrap_or_else(|_| "postgres://sequoia:sequoia@localhost:5432/sequoia_web".into()),
-            database_max_connections: parse_u32_env("DATABASE_MAX_CONNECTIONS", 20, 1),
-            database_min_connections: parse_u32_env("DATABASE_MIN_CONNECTIONS", 5, 0),
+                .unwrap_or_else(|_| "postgres://sequoia:sequoia@localhost:5432/sequoia".into()),
             port: env::var("PORT")
                 .ok()
                 .and_then(|p| p.parse().ok())
                 .unwrap_or(3000),
-            client_dist_dir: env::var("CLIENT_DIST_DIR").unwrap_or_else(|_| "./dist".into()),
-            guild_poll_interval_secs: parse_u64_env("GUILD_POLL_INTERVAL_SECS", 15 * 60, 60),
-            player_full_sweep_interval_secs: parse_u64_env(
-                "PLAYER_FULL_SWEEP_INTERVAL_SECS",
-                60 * 60,
-                60,
+            client_dist_dir: env::var("CLIENT_DIST_DIR")
+                .unwrap_or_else(|_| "../client/dist".into()),
+            poll_interval_secs: env::var("POLL_INTERVAL_SECS")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(15 * 60),
+            discord_client_id: env::var("DISCORD_CLIENT_ID").unwrap_or_default(),
+            discord_client_secret: env::var("DISCORD_CLIENT_SECRET").unwrap_or_default(),
+            discord_redirect_uri: env::var("DISCORD_REDIRECT_URI")
+                .unwrap_or_else(|_| "http://localhost:3000/api/auth/callback".into()),
+            discord_guild_id: env::var("DISCORD_GUILD_ID").unwrap_or_default(),
+            session_secret: env::var("SESSION_SECRET")
+                .unwrap_or_else(|_| DEFAULT_SESSION_SECRET.into()),
+            editor_role_ids,
+            guides_channel_ids,
+            audit_channel_id: parse_optional_string(
+                &env::var("AUDIT_CHANNEL_ID").unwrap_or_default(),
             ),
-            scrape_timezone: env::var("SCRAPE_TIMEZONE")
-                .ok()
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| "Europe/Stockholm".to_string()),
-            player_successes_per_minute: parse_u32_env("PLAYER_SUCCESSES_PER_MINUTE", 30, 1),
-            player_attempts_per_minute: parse_u32_env("PLAYER_ATTEMPTS_PER_MINUTE", 45, 1),
-            player_max_concurrency: parse_usize_env("PLAYER_MAX_CONCURRENCY", 8, 1),
-            player_max_retries: parse_u32_env("PLAYER_MAX_RETRIES", 2, 0),
-            retention_days: parse_u32_env("RETENTION_DAYS", 90, 1),
-            retention_hour_local: env::var("RETENTION_HOUR_LOCAL")
-                .ok()
-                .and_then(|v| v.parse::<u32>().ok())
-                .filter(|hour| *hour < 24)
-                .unwrap_or(0),
-            retention_minute_local: env::var("RETENTION_MINUTE_LOCAL")
-                .ok()
-                .and_then(|v| v.parse::<u32>().ok())
-                .filter(|minute| *minute < 60)
-                .unwrap_or(5),
-            frontend_url,
+            frontend_url: env::var("FRONTEND_URL")
+                .unwrap_or_else(|_| "http://localhost:5000".into()),
+            internal_bot_token: env::var("INTERNAL_BOT_TOKEN").unwrap_or_default(),
+            upload_dir: env::var("UPLOAD_DIR").unwrap_or_else(|_| "./uploads".into()),
             environment,
+        };
+
+        if config.session_secret.len() < 64 {
+            panic!("SESSION_SECRET must be at least 64 bytes");
         }
-        .normalized()
+
+        if environment.is_production() {
+            config.validate_production();
+        }
+
+        config
     }
 
-    fn normalized(mut self) -> Self {
-        if self.database_min_connections > self.database_max_connections {
-            self.database_min_connections = self.database_max_connections;
+    fn validate_production(&self) {
+        let mut errors = Vec::new();
+
+        if self.session_secret == DEFAULT_SESSION_SECRET || self.session_secret.len() < 64 {
+            errors.push(
+                "SESSION_SECRET must be set to a unique value of at least 64 bytes in production",
+            );
         }
-        self
+        if self.discord_client_id.is_empty() {
+            errors.push("DISCORD_CLIENT_ID is required in production");
+        }
+        if self.discord_client_secret.is_empty() {
+            errors.push("DISCORD_CLIENT_SECRET is required in production");
+        }
+        if self.discord_guild_id.is_empty() {
+            errors.push("DISCORD_GUILD_ID is required in production");
+        }
+        if !self.frontend_url.starts_with("https://") {
+            errors.push("FRONTEND_URL must start with https:// in production");
+        }
+        if self.internal_bot_token.is_empty() {
+            errors.push("INTERNAL_BOT_TOKEN is required in production");
+        }
+
+        if !errors.is_empty() {
+            panic!(
+                "Production configuration validation failed:\n  - {}",
+                errors.join("\n  - ")
+            );
+        }
+    }
+}
+
+fn parse_string_list(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn parse_optional_string(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
     }
 }
 
@@ -98,26 +150,99 @@ fn parse_environment(raw: &str) -> Environment {
     }
 }
 
-fn parse_u64_env(key: &str, default: u64, min_value: u64) -> u64 {
-    env::var(key)
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .map(|v| v.max(min_value))
-        .unwrap_or(default)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn parse_u32_env(key: &str, default: u32, min_value: u32) -> u32 {
-    env::var(key)
-        .ok()
-        .and_then(|v| v.parse::<u32>().ok())
-        .map(|v| v.max(min_value))
-        .unwrap_or(default)
-}
+    fn base_production_config() -> Config {
+        Config {
+            database_url: "postgres://example".to_string(),
+            port: 3000,
+            client_dist_dir: "../client/dist".to_string(),
+            poll_interval_secs: 15 * 60,
+            discord_client_id: "client-id".to_string(),
+            discord_client_secret: "client-secret".to_string(),
+            discord_redirect_uri: "https://example.com/callback".to_string(),
+            discord_guild_id: "guild-id".to_string(),
+            session_secret: "a".repeat(64),
+            editor_role_ids: vec!["role-1".to_string()],
+            guides_channel_ids: vec!["channel-1".to_string()],
+            audit_channel_id: Some("audit-1".to_string()),
+            frontend_url: "https://example.com".to_string(),
+            internal_bot_token: "internal-token".to_string(),
+            upload_dir: "./uploads".to_string(),
+            environment: Environment::Production,
+        }
+    }
 
-fn parse_usize_env(key: &str, default: usize, min_value: usize) -> usize {
-    env::var(key)
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .map(|v| v.max(min_value))
-        .unwrap_or(default)
+    #[test]
+    fn parse_string_list_trims_and_drops_empty_values() {
+        let roles = parse_string_list(" role-a,role-b ,, role-c, ");
+        assert_eq!(roles, vec!["role-a", "role-b", "role-c"]);
+    }
+
+    #[test]
+    fn parse_string_list_empty_input_returns_empty_vec() {
+        assert!(parse_string_list("").is_empty());
+    }
+
+    #[test]
+    fn parse_optional_string_trims_and_handles_blank() {
+        assert_eq!(parse_optional_string("  value "), Some("value".to_string()));
+        assert_eq!(parse_optional_string(""), None);
+    }
+
+    #[test]
+    fn parse_environment_recognizes_production_case_variants() {
+        assert_eq!(parse_environment("production"), Environment::Production);
+        assert_eq!(parse_environment("Production"), Environment::Production);
+        assert_eq!(parse_environment("prod"), Environment::Development);
+    }
+
+    #[test]
+    fn validate_production_accepts_valid_values() {
+        let cfg = base_production_config();
+        cfg.validate_production();
+    }
+
+    #[test]
+    fn validate_production_rejects_non_https_frontend_url() {
+        let mut cfg = base_production_config();
+        cfg.frontend_url = "http://localhost:5000".to_string();
+
+        let panic = std::panic::catch_unwind(|| cfg.validate_production()).unwrap_err();
+        let panic_msg = match panic.downcast_ref::<String>() {
+            Some(s) => s.clone(),
+            None => panic
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
+        };
+        assert!(panic_msg.contains("FRONTEND_URL must start with https:// in production"));
+    }
+
+    #[test]
+    fn validate_production_rejects_default_session_secret() {
+        let mut cfg = base_production_config();
+        cfg.session_secret = DEFAULT_SESSION_SECRET.to_string();
+
+        let panic = std::panic::catch_unwind(|| cfg.validate_production()).unwrap_err();
+        let panic_msg = match panic.downcast_ref::<String>() {
+            Some(s) => s.clone(),
+            None => panic
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
+        };
+        assert!(panic_msg.contains(
+            "SESSION_SECRET must be set to a unique value of at least 64 bytes in production"
+        ));
+    }
+
+    #[test]
+    fn validate_production_allows_empty_editor_role_fallbacks() {
+        let mut cfg = base_production_config();
+        cfg.editor_role_ids.clear();
+        cfg.validate_production();
+    }
 }

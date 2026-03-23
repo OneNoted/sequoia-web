@@ -1,95 +1,46 @@
-# syntax=docker/dockerfile:1.7-labs
+# ── Stage 1: Build client (WASM) ──
+FROM rust:1.88 AS client-build
+RUN rustup target add wasm32-unknown-unknown
+RUN cargo install trunk
 
-# ---- Stage 1: Frontend dependency planning ----
-FROM rust:1.88 AS wasm-chef
 WORKDIR /build
-ENV CARGO_HOME=/usr/local/cargo
-ENV CARGO_TARGET_DIR=/build/target
-RUN --mount=type=cache,id=sequoia-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=sequoia-cargo-git,target=/usr/local/cargo/git,sharing=locked \
-    rustup target add wasm32-unknown-unknown \
-    && cargo install --locked cargo-chef \
-    && cargo install --locked trunk
-
-FROM wasm-chef AS frontend-planner
-COPY Cargo.toml Cargo.lock ./
-COPY src/ src/
-COPY shared/ shared/
-COPY index.html input.css Trunk.toml officers.toml ./
-COPY public/ public/
-RUN cargo chef prepare --recipe-path frontend-recipe.json
-
-FROM wasm-chef AS frontend-cook
-COPY --from=frontend-planner /build/frontend-recipe.json frontend-recipe.json
 COPY Cargo.toml Cargo.lock ./
 COPY shared/ shared/
-RUN --mount=type=cache,id=sequoia-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=sequoia-cargo-git,target=/usr/local/cargo/git,sharing=locked \
-    --mount=type=cache,id=sequoia-frontend-target,target=/build/target,sharing=locked \
-    CARGO_PROFILE_RELEASE_LTO=thin \
-    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
-    cargo chef cook --release --target wasm32-unknown-unknown --recipe-path frontend-recipe.json
+COPY client/ client/
+# Server stub so workspace resolves
+COPY server/Cargo.toml server/Cargo.toml
+RUN mkdir -p server/src && echo "fn main() {}" > server/src/main.rs
 
-FROM frontend-cook AS client-build
-COPY Cargo.toml Cargo.lock ./
-COPY src/ src/
-COPY shared/ shared/
-COPY index.html input.css Trunk.toml officers.toml ./
-COPY public/ public/
-RUN --mount=type=cache,id=sequoia-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=sequoia-cargo-git,target=/usr/local/cargo/git,sharing=locked \
-    --mount=type=cache,id=sequoia-frontend-target,target=/build/target,sharing=locked \
-    env -u NO_COLOR \
-      CARGO_PROFILE_RELEASE_LTO=thin \
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
-      trunk build --release
+WORKDIR /build/client
+RUN trunk build --release
 
-# ---- Stage 2: Server dependency planning/build ----
-FROM wasm-chef AS server-chef
+# ── Stage 2: Build server ──
+FROM rust:1.88 AS server-build
 
-FROM server-chef AS server-planner
-COPY server/ server/
-COPY shared/ shared/
-WORKDIR /build/server
-RUN cargo chef prepare --recipe-path /build/server-recipe.json
-
-FROM server-chef AS server-cook
-COPY --from=server-planner /build/server-recipe.json server-recipe.json
-COPY server/ server/
-COPY shared/ shared/
-WORKDIR /build/server
-RUN --mount=type=cache,id=sequoia-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=sequoia-cargo-git,target=/usr/local/cargo/git,sharing=locked \
-    --mount=type=cache,id=sequoia-server-target,target=/build/target,sharing=locked \
-    CARGO_PROFILE_RELEASE_LTO=thin \
-    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
-    cargo chef cook --release --recipe-path /build/server-recipe.json
-
-FROM server-cook AS server-build
 WORKDIR /build
-COPY server/ server/
+COPY Cargo.toml Cargo.lock ./
 COPY shared/ shared/
-RUN --mount=type=cache,id=sequoia-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=sequoia-cargo-git,target=/usr/local/cargo/git,sharing=locked \
-    --mount=type=cache,id=sequoia-server-target,target=/build/target,sharing=locked \
-    CARGO_PROFILE_RELEASE_LTO=thin \
-    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
-    cargo build --release --manifest-path server/Cargo.toml --bin sequoia-home-server \
-    && install -D /build/target/release/sequoia-home-server /build/out/sequoia-home-server
+COPY server/ server/
+# Client stub so workspace resolves
+COPY client/Cargo.toml client/Cargo.toml
+RUN mkdir -p client/src && echo "fn main() {}" > client/src/main.rs
 
-# ---- Stage 3: Runtime ----
+RUN cargo build --release --bin sequoia-home-server
+
+# ── Stage 3: Runtime ──
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd -r sequoia && useradd -r -g sequoia -s /bin/false sequoia
 
-COPY --from=server-build /build/out/sequoia-home-server /usr/local/bin/sequoia-home-server
-COPY --from=client-build /build/dist /app/dist
+COPY --from=server-build /build/target/release/sequoia-home-server /usr/local/bin/
+COPY --from=client-build /build/client/dist /app/dist
 
-RUN mkdir -p /app && chown -R sequoia:sequoia /app
+RUN mkdir -p /app/uploads && chown -R sequoia:sequoia /app
 
 ENV CLIENT_DIST_DIR=/app/dist
 ENV PORT=3000
+ENV UPLOAD_DIR=/app/uploads
 
 EXPOSE 3000
 

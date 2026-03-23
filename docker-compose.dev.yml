@@ -1,66 +1,19 @@
 services:
-  app-db:
+  db:
     image: postgres:17-alpine
     environment:
       POSTGRES_USER: sequoia
       POSTGRES_PASSWORD: sequoia
-      POSTGRES_DB: sequoia_app
+      POSTGRES_DB: sequoia
     ports:
       - "5432:5432"
     volumes:
-      - pgdata_app_dev:/var/lib/postgresql/data
+      - pgdata-dev:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U sequoia -d sequoia_app"]
-      interval: 10s
+      test: ["CMD-SHELL", "pg_isready -U sequoia"]
+      interval: 2s
       timeout: 5s
-      retries: 5
-    restart: unless-stopped
-
-  sequoia-web-db:
-    image: postgres:17-alpine
-    environment:
-      POSTGRES_USER: sequoia
-      POSTGRES_PASSWORD: sequoia
-      POSTGRES_DB: sequoia_web
-    ports:
-      - "5434:5432"
-    volumes:
-      - pgdata_sequoia_web_dev:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U sequoia -d sequoia_web"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    restart: unless-stopped
-
-  app:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    depends_on:
-      sequoia-web-db:
-        condition: service_healthy
-    environment:
-      ENVIRONMENT: development
-      DATABASE_URL: postgres://sequoia:sequoia@sequoia-web-db:5432/sequoia_web
-      GUILD_POLL_INTERVAL_SECS: 900
-      PLAYER_FULL_SWEEP_INTERVAL_SECS: 3600
-      SCRAPE_TIMEZONE: Europe/Stockholm
-      PLAYER_SUCCESSES_PER_MINUTE: 30
-      PLAYER_ATTEMPTS_PER_MINUTE: 45
-      PLAYER_MAX_CONCURRENCY: 8
-      PLAYER_MAX_RETRIES: 2
-      RETENTION_DAYS: 90
-      RETENTION_HOUR_LOCAL: 0
-      RETENTION_MINUTE_LOCAL: 5
-      PORT: 3000
-      CLIENT_DIST_DIR: /app/dist
-      FRONTEND_URL: http://localhost:3001
-      RUST_LOG: sequoia_home_server=debug
-    ports:
-      - "3001:3000"
-    restart: unless-stopped
+      retries: 10
 
 volumes:
-  pgdata_app_dev:
-  pgdata_sequoia_web_dev:
+  pgdata-dev:
