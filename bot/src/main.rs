@@ -6,17 +6,18 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use reqwest::StatusCode;
 use sequoia_home_shared::{
-    CreateGuideRequest, GuideActor, GuideArticleDetail, GuideArticleSummary, GuideRevision,
-    InternalCreateGuideRequest, InternalUpdateGuideRequest, SiteHealthResponse, SiteStatusResponse,
-    UpdateGuideRequest,
+    CreateGuideRequest, DiscordRuntimeConfig, DiscordRuntimeConfigSource,
+    GetDiscordRuntimeConfigResponse, GuideActor, GuideArticleDetail, GuideArticleSummary,
+    GuideRevision, InternalCreateGuideRequest, InternalUpdateGuideRequest,
+    ReplaceDiscordRuntimeConfigRequest, SiteHealthResponse, SiteStatusResponse, UpdateGuideRequest,
 };
 use serde::de::DeserializeOwned;
 use serenity::all::{
     ChannelId, Command, CommandDataOptionValue, CommandInteraction, CommandOptionType,
     CreateActionRow, CreateCommand, CreateCommandOption, CreateEmbed, CreateInputText,
     CreateInteractionResponse, CreateInteractionResponseMessage, CreateMessage, CreateModal,
-    GatewayIntents, GuildId, InputTextStyle, Interaction, Member, ModalInteraction, Ready, RoleId,
-    UserId,
+    GatewayIntents, GuildId, InputTextStyle, Interaction, Member, ModalInteraction, Permissions,
+    Ready, RoleId, UserId,
 };
 use serenity::async_trait;
 use serenity::prelude::{Client, Context as DiscordContext, EventHandler, Mutex, TypeMapKey};
@@ -29,9 +30,6 @@ const CMD_GUIDE_UPDATE: &str = "guide update";
 struct BotConfig {
     token: String,
     guild_id: Option<GuildId>,
-    editor_role_ids: HashSet<RoleId>,
-    guides_channel_ids: HashSet<ChannelId>,
-    audit_channel_id: Option<ChannelId>,
     api_base_url: String,
     internal_bot_token: String,
 }
@@ -40,11 +38,6 @@ impl BotConfig {
     fn from_env() -> Result<Self> {
         let token = env::var("DISCORD_BOT_TOKEN").context("DISCORD_BOT_TOKEN is required")?;
         let guild_id = parse_opt_id(&env::var("DISCORD_GUILD_ID").unwrap_or_default())?;
-        let editor_role_ids =
-            parse_id_set::<RoleId>(&env::var("EDITOR_ROLE_IDS").unwrap_or_default())?;
-        let guides_channel_ids =
-            parse_id_set::<ChannelId>(&env::var("GUIDES_CHANNEL_IDS").unwrap_or_default())?;
-        let audit_channel_id = parse_opt_id(&env::var("AUDIT_CHANNEL_ID").unwrap_or_default())?;
         let api_base_url = env::var("API_BASE_URL").context("API_BASE_URL is required")?;
         let internal_bot_token =
             env::var("INTERNAL_BOT_TOKEN").context("INTERNAL_BOT_TOKEN is required")?;
@@ -52,21 +45,17 @@ impl BotConfig {
         Ok(Self {
             token,
             guild_id,
-            editor_role_ids,
-            guides_channel_ids,
-            audit_channel_id,
             api_base_url: api_base_url.trim_end_matches('/').to_string(),
             internal_bot_token,
         })
     }
 }
 
-fn parse_id_set<T>(raw: &str) -> Result<HashSet<T>>
+fn parse_id_set<T>(ids: &[String]) -> Result<HashSet<T>>
 where
     T: From<u64> + Eq + std::hash::Hash,
 {
-    raw.split(',')
-        .filter(|s| !s.trim().is_empty())
+    ids.iter()
         .map(|id| {
             let parsed: u64 = id
                 .trim()
@@ -133,23 +122,27 @@ impl BotState {
         channel_id: ChannelId,
         member: Option<&Member>,
     ) -> Result<()> {
-        if self.config.guides_channel_ids.is_empty() {
+        let runtime_config = self.fetch_runtime_config().await?;
+        if runtime_config.guides_channel_ids.is_empty() {
             anyhow::bail!("GUIDES_CHANNEL_IDS is empty; write commands are disabled.");
         }
 
-        if !self.is_allowlisted_guides_channel(ctx, channel_id).await? {
+        if !self
+            .is_allowlisted_guides_channel(ctx, channel_id, &runtime_config)
+            .await?
+        {
             anyhow::bail!("This channel is not allowlisted for guide write commands.");
         }
 
         let member = member.context("Write commands must be used inside a guild channel.")?;
-        if self.config.editor_role_ids.is_empty() {
+        if runtime_config.editor_role_ids.is_empty() {
             anyhow::bail!("EDITOR_ROLE_IDS is empty; write commands are disabled.");
         }
 
         let has_editor_role = member
             .roles
             .iter()
-            .any(|role_id| self.config.editor_role_ids.contains(role_id));
+            .any(|role_id| runtime_config.editor_role_ids.contains(role_id));
         if !has_editor_role {
             anyhow::bail!("You do not have an editor role required for this command.");
         }
@@ -161,8 +154,9 @@ impl BotState {
         &self,
         ctx: &DiscordContext,
         channel_id: ChannelId,
+        runtime_config: &RuntimeConfigIds,
     ) -> Result<bool> {
-        if self.config.guides_channel_ids.contains(&channel_id) {
+        if runtime_config.guides_channel_ids.contains(&channel_id) {
             return Ok(true);
         }
 
@@ -174,10 +168,36 @@ impl BotState {
         if let serenity::all::Channel::Guild(guild_channel) = channel
             && let Some(parent_id) = guild_channel.parent_id
         {
-            return Ok(self.config.guides_channel_ids.contains(&parent_id));
+            return Ok(runtime_config.guides_channel_ids.contains(&parent_id));
         }
 
         Ok(false)
+    }
+
+    async fn fetch_runtime_config_response(&self) -> Result<GetDiscordRuntimeConfigResponse> {
+        api_get(self, "/api/internal/discord-config")
+            .await
+            .map_err(|e| anyhow::anyhow!("failed to load runtime config: {e}"))
+    }
+
+    async fn fetch_runtime_config(&self) -> Result<RuntimeConfigIds> {
+        let response = self.fetch_runtime_config_response().await?;
+        RuntimeConfigIds::from_config(&response.config)
+    }
+
+    fn actor_from_command(&self, interaction: &CommandInteraction) -> Result<GuideActor> {
+        let member = interaction
+            .member
+            .as_ref()
+            .context("Config commands require guild membership context.")?;
+
+        let roles = member.roles.iter().map(|r| r.to_string()).collect();
+        Ok(GuideActor {
+            discord_id: interaction.user.id.to_string(),
+            username: interaction.user.name.clone(),
+            avatar_url: interaction.user.avatar_url(),
+            roles,
+        })
     }
 
     fn actor_from_interaction(&self, interaction: &ModalInteraction) -> Result<GuideActor> {
@@ -192,6 +212,22 @@ impl BotState {
             username: interaction.user.name.clone(),
             avatar_url: interaction.user.avatar_url(),
             roles,
+        })
+    }
+}
+
+struct RuntimeConfigIds {
+    editor_role_ids: HashSet<RoleId>,
+    guides_channel_ids: HashSet<ChannelId>,
+    audit_channel_id: Option<ChannelId>,
+}
+
+impl RuntimeConfigIds {
+    fn from_config(config: &DiscordRuntimeConfig) -> Result<Self> {
+        Ok(Self {
+            editor_role_ids: parse_id_set::<RoleId>(&config.editor_role_ids)?,
+            guides_channel_ids: parse_id_set::<ChannelId>(&config.guides_channel_ids)?,
+            audit_channel_id: parse_opt_id(config.audit_channel_id.as_deref().unwrap_or_default())?,
         })
     }
 }
@@ -218,7 +254,7 @@ impl EventHandler for Handler {
             return;
         };
 
-        let commands = vec![guide_command(), site_command()];
+        let commands = vec![guide_command(), site_command(), config_command()];
 
         let result = if let Some(guild_id) = state.config.guild_id {
             guild_id.set_commands(&ctx.http, commands).await.map(|_| ())
@@ -353,12 +389,99 @@ fn site_command() -> CreateCommand {
         .add_option(status)
 }
 
+fn config_command() -> CreateCommand {
+    let show = CreateCommandOption::new(
+        CommandOptionType::SubCommand,
+        "show",
+        "Show the current runtime config",
+    );
+
+    let editor_role = CreateCommandOption::new(
+        CommandOptionType::SubCommandGroup,
+        "editor-role",
+        "Manage editor roles",
+    )
+    .add_sub_option(
+        CreateCommandOption::new(CommandOptionType::SubCommand, "add", "Add an editor role")
+            .add_sub_option(
+                CreateCommandOption::new(CommandOptionType::Role, "role", "Role to add")
+                    .required(true),
+            ),
+    )
+    .add_sub_option(
+        CreateCommandOption::new(
+            CommandOptionType::SubCommand,
+            "remove",
+            "Remove an editor role",
+        )
+        .add_sub_option(
+            CreateCommandOption::new(CommandOptionType::Role, "role", "Role to remove")
+                .required(true),
+        ),
+    );
+
+    let guide_channel = CreateCommandOption::new(
+        CommandOptionType::SubCommandGroup,
+        "guide-channel",
+        "Manage allowlisted guide channels",
+    )
+    .add_sub_option(
+        CreateCommandOption::new(CommandOptionType::SubCommand, "add", "Add a guide channel")
+            .add_sub_option(
+                CreateCommandOption::new(CommandOptionType::Channel, "channel", "Channel to add")
+                    .required(true),
+            ),
+    )
+    .add_sub_option(
+        CreateCommandOption::new(
+            CommandOptionType::SubCommand,
+            "remove",
+            "Remove a guide channel",
+        )
+        .add_sub_option(
+            CreateCommandOption::new(CommandOptionType::Channel, "channel", "Channel to remove")
+                .required(true),
+        ),
+    );
+
+    let audit_channel = CreateCommandOption::new(
+        CommandOptionType::SubCommandGroup,
+        "audit-channel",
+        "Manage the audit channel",
+    )
+    .add_sub_option(
+        CreateCommandOption::new(
+            CommandOptionType::SubCommand,
+            "set",
+            "Set the audit channel",
+        )
+        .add_sub_option(
+            CreateCommandOption::new(CommandOptionType::Channel, "channel", "Audit channel")
+                .required(true),
+        ),
+    )
+    .add_sub_option(CreateCommandOption::new(
+        CommandOptionType::SubCommand,
+        "clear",
+        "Clear the audit channel",
+    ));
+
+    CreateCommand::new("config")
+        .description("Manage Discord runtime config")
+        .default_member_permissions(Permissions::MANAGE_GUILD)
+        .add_option(show)
+        .add_option(editor_role)
+        .add_option(guide_channel)
+        .add_option(audit_channel)
+}
+
 async fn handle_command(ctx: &DiscordContext, command: &CommandInteraction) -> Result<()> {
     let state = read_state(ctx).await?;
 
     match command.data.name.as_str() {
         "guide" => handle_guide_command(ctx, command, &state).await,
         "site" => handle_site_command(ctx, command, &state).await,
+        "config" => handle_config_command(ctx, command, &state).await,
         _ => reply_ephemeral(ctx, command, "Unknown command.")
             .await
             .map_err(Into::into),
@@ -576,6 +699,96 @@ async fn handle_site_command(
     Ok(())
 }
 
+async fn handle_config_command(
+    ctx: &DiscordContext,
+    command: &CommandInteraction,
+    state: &Arc<BotState>,
+) -> Result<()> {
+    ensure_manage_guild(command)?;
+
+    let Some(option) = command.data.options.first() else {
+        reply_ephemeral(ctx, command, "Missing subcommand.").await?;
+        return Ok(());
+    };
+
+    let actor = state.actor_from_command(command)?;
+
+    match option.name.as_str() {
+        "show" => {
+            let config = state.fetch_runtime_config_response().await?;
+            reply_ephemeral(ctx, command, &format_runtime_config(&config)).await?;
+        }
+        "editor-role" => {
+            let nested = first_group_subcommand(option)?;
+            let role_id = required_role_option(nested, "role")?;
+            let mut config = state.fetch_runtime_config_response().await?;
+            let action = match nested.name.as_str() {
+                "add" => {
+                    insert_sorted_unique(&mut config.config.editor_role_ids, role_id.to_string());
+                    "editor-role add"
+                }
+                "remove" => {
+                    remove_string_id(&mut config.config.editor_role_ids, &role_id.to_string());
+                    "editor-role remove"
+                }
+                _ => anyhow::bail!("Unknown editor-role subcommand."),
+            };
+            let updated = replace_runtime_config(state, &config.config).await?;
+            reply_ephemeral(ctx, command, &format_runtime_config(&updated)).await?;
+            send_config_audit_embed(ctx, &updated.config, &actor, action).await;
+        }
+        "guide-channel" => {
+            let nested = first_group_subcommand(option)?;
+            let channel_id = required_channel_option(nested, "channel")?;
+            let mut config = state.fetch_runtime_config_response().await?;
+            let action = match nested.name.as_str() {
+                "add" => {
+                    insert_sorted_unique(
+                        &mut config.config.guides_channel_ids,
+                        channel_id.to_string(),
+                    );
+                    "guide-channel add"
+                }
+                "remove" => {
+                    remove_string_id(
+                        &mut config.config.guides_channel_ids,
+                        &channel_id.to_string(),
+                    );
+                    "guide-channel remove"
+                }
+                _ => anyhow::bail!("Unknown guide-channel subcommand."),
+            };
+            let updated = replace_runtime_config(state, &config.config).await?;
+            reply_ephemeral(ctx, command, &format_runtime_config(&updated)).await?;
+            send_config_audit_embed(ctx, &updated.config, &actor, action).await;
+        }
+        "audit-channel" => {
+            let nested = first_group_subcommand(option)?;
+            let mut config = state.fetch_runtime_config_response().await?;
+            let action = match nested.name.as_str() {
+                "set" => {
+                    let channel_id = required_channel_option(nested, "channel")?;
+                    config.config.audit_channel_id = Some(channel_id.to_string());
+                    "audit-channel set"
+                }
+                "clear" => {
+                    config.config.audit_channel_id = None;
+                    "audit-channel clear"
+                }
+                _ => anyhow::bail!("Unknown audit-channel subcommand."),
+            };
+            let updated = replace_runtime_config(state, &config.config).await?;
+            reply_ephemeral(ctx, command, &format_runtime_config(&updated)).await?;
+            send_config_audit_embed(ctx, &updated.config, &actor, action).await;
+        }
+        _ => {
+            reply_ephemeral(ctx, command, "Unknown config subcommand.").await?;
+        }
+    }
+
+    Ok(())
+}
+
 async fn handle_guide_create_modal(
     ctx: &DiscordContext,
     modal: &ModalInteraction,
@@ -713,7 +926,11 @@ async fn send_audit_embed(
     result: &str,
     error: Option<&str>,
 ) {
-    let Some(channel_id) = state.config.audit_channel_id else {
+    let Ok(runtime_config) = state.fetch_runtime_config().await else {
+        return;
+    };
+
+    let Some(channel_id) = runtime_config.audit_channel_id else {
         return;
     };
 
@@ -741,6 +958,38 @@ async fn send_audit_embed(
     }
 }
 
+async fn send_config_audit_embed(
+    ctx: &DiscordContext,
+    config: &DiscordRuntimeConfig,
+    actor: &GuideActor,
+    action: &str,
+) {
+    let audit_channel_id = match config.audit_channel_id.as_deref() {
+        Some(raw) => parse_opt_id::<ChannelId>(raw).ok().flatten(),
+        None => None,
+    };
+
+    let Some(channel_id) = audit_channel_id else {
+        return;
+    };
+
+    let embed = CreateEmbed::new()
+        .title("Discord Config Audit")
+        .field(
+            "Actor",
+            format!("{} ({})", actor.username, actor.discord_id),
+            false,
+        )
+        .field("Action", action, true)
+        .field("Time", chrono::Utc::now().to_rfc3339(), false)
+        .field("Config", format_runtime_config_body(config), false);
+
+    let message = CreateMessage::new().embed(embed);
+    if let Err(e) = channel_id.send_message(&ctx.http, message).await {
+        tracing::warn!("Failed to send config audit message: {e}");
+    }
+}
+
 async fn read_state(ctx: &DiscordContext) -> Result<Arc<BotState>> {
     let data = ctx.data.read().await;
     data.get::<SharedState>()
@@ -758,6 +1007,35 @@ fn required_str_option(option: &serenity::all::CommandDataOption, name: &str) ->
             _ => None,
         })
         .context(format!("Missing required option: {name}"))?;
+    Ok(value)
+}
+
+fn required_role_option(option: &serenity::all::CommandDataOption, name: &str) -> Result<RoleId> {
+    let sub_options = subcommand_options(option).context("Expected subcommand options")?;
+    let value = sub_options
+        .iter()
+        .find(|o| o.name == name)
+        .and_then(|o| match &o.value {
+            CommandDataOptionValue::Role(v) => Some(*v),
+            _ => None,
+        })
+        .context(format!("Missing required role option: {name}"))?;
+    Ok(value)
+}
+
+fn required_channel_option(
+    option: &serenity::all::CommandDataOption,
+    name: &str,
+) -> Result<ChannelId> {
+    let sub_options = subcommand_options(option).context("Expected subcommand options")?;
+    let value = sub_options
+        .iter()
+        .find(|o| o.name == name)
+        .and_then(|o| match &o.value {
+            CommandDataOptionValue::Channel(v) => Some(*v),
+            _ => None,
+        })
+        .context(format!("Missing required channel option: {name}"))?;
     Ok(value)
 }
 
@@ -779,6 +1057,23 @@ fn subcommand_options(
         CommandDataOptionValue::SubCommand(options) => Some(options),
         _ => None,
     }
+}
+
+fn subcommand_group_options(
+    option: &serenity::all::CommandDataOption,
+) -> Option<&Vec<serenity::all::CommandDataOption>> {
+    match &option.value {
+        CommandDataOptionValue::SubCommandGroup(options) => Some(options),
+        _ => None,
+    }
+}
+
+fn first_group_subcommand(
+    option: &serenity::all::CommandDataOption,
+) -> Result<&serenity::all::CommandDataOption> {
+    subcommand_group_options(option)
+        .and_then(|options| options.first())
+        .context("Expected subcommand group options")
 }
 
 fn modal_value(modal: &ModalInteraction, custom_id: &str) -> Option<String> {
@@ -907,4 +1202,145 @@ async fn decode_response<T: DeserializeOwned>(
         .json::<T>()
         .await
         .map_err(|e| ApiError::Decode(anyhow::anyhow!(e)))
+}
+
+fn replace_runtime_config_request(
+    config: &DiscordRuntimeConfig,
+) -> ReplaceDiscordRuntimeConfigRequest {
+    ReplaceDiscordRuntimeConfigRequest {
+        editor_role_ids: config.editor_role_ids.clone(),
+        guides_channel_ids: config.guides_channel_ids.clone(),
+        audit_channel_id: config.audit_channel_id.clone(),
+    }
+}
+
+async fn replace_runtime_config(
+    state: &BotState,
+    config: &DiscordRuntimeConfig,
+) -> Result<GetDiscordRuntimeConfigResponse> {
+    api_put(
+        state,
+        "/api/internal/discord-config",
+        &replace_runtime_config_request(config),
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("failed to update runtime config: {e}"))
+}
+
+fn ensure_manage_guild(command: &CommandInteraction) -> Result<()> {
+    let member = command
+        .member
+        .as_ref()
+        .context("Config commands must be used in a guild.")?;
+    let permissions = member
+        .permissions
+        .context("Discord did not include member permissions for this command.")?;
+
+    if !permissions.contains(Permissions::MANAGE_GUILD) {
+        anyhow::bail!("You need Manage Server permission to use config commands.");
+    }
+
+    Ok(())
+}
+
+fn format_runtime_config(response: &GetDiscordRuntimeConfigResponse) -> String {
+    let source = match response.source {
+        DiscordRuntimeConfigSource::Database => "database",
+        DiscordRuntimeConfigSource::Environment => "environment fallback",
+    };
+
+    format!(
+        "Source: `{source}`\n{}",
+        format_runtime_config_body(&response.config)
+    )
+}
+
+fn format_runtime_config_body(config: &DiscordRuntimeConfig) -> String {
+    format!(
+        "Guild: `{}`\nEditor Roles: {}\nGuide Channels: {}\nAudit Channel: {}",
+        config.guild_id,
+        format_role_mentions(&config.editor_role_ids),
+        format_channel_mentions(&config.guides_channel_ids),
+        config
+            .audit_channel_id
+            .as_deref()
+            .map(format_channel_mention)
+            .unwrap_or_else(|| "(none)".to_string()),
+    )
+}
+
+fn format_role_mentions(ids: &[String]) -> String {
+    format_mentions(ids, |id| format!("<@&{id}>"))
+}
+
+fn format_channel_mentions(ids: &[String]) -> String {
+    format_mentions(ids, format_channel_mention)
+}
+
+fn format_channel_mention(id: &str) -> String {
+    format!("<#{id}>")
+}
+
+fn format_mentions<F>(ids: &[String], formatter: F) -> String
+where
+    F: Fn(&str) -> String,
+{
+    if ids.is_empty() {
+        "(none)".to_string()
+    } else {
+        ids.iter()
+            .map(|id| formatter(id))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+fn insert_sorted_unique(items: &mut Vec<String>, value: String) {
+    if !items.iter().any(|item| item == &value) {
+        items.push(value);
+        items.sort();
+    }
+}
+
+fn remove_string_id(items: &mut Vec<String>, value: &str) {
+    items.retain(|item| item != value);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn insert_sorted_unique_deduplicates_and_orders() {
+        let mut items = vec!["3".to_string(), "1".to_string()];
+        insert_sorted_unique(&mut items, "2".to_string());
+        insert_sorted_unique(&mut items, "2".to_string());
+        assert_eq!(items, vec!["1", "2", "3"]);
+    }
+
+    #[test]
+    fn remove_string_id_drops_matching_values() {
+        let mut items = vec!["1".to_string(), "2".to_string(), "3".to_string()];
+        remove_string_id(&mut items, "2");
+        assert_eq!(items, vec!["1", "3"]);
+    }
+
+    #[test]
+    fn format_runtime_config_mentions_channels_and_roles() {
+        let response = GetDiscordRuntimeConfigResponse {
+            config: DiscordRuntimeConfig {
+                guild_id: "guild-1".to_string(),
+                editor_role_ids: vec!["10".to_string()],
+                guides_channel_ids: vec!["20".to_string(), "30".to_string()],
+                audit_channel_id: Some("40".to_string()),
+            },
+            source: DiscordRuntimeConfigSource::Database,
+        };
+
+        let formatted = format_runtime_config(&response);
+        assert!(formatted.contains("Source: `database`"));
+        assert!(formatted.contains("<@&10>"));
+        assert!(formatted.contains("<#20>"));
+        assert!(formatted.contains("<#40>"));
+    }
 }
