@@ -497,10 +497,12 @@ pub async fn run() -> Result<()> {
     let database_url = env::var("BOT_DATABASE_URL")
         .or_else(|_| env::var("APP_DATABASE_URL"))
         .context("BOT_DATABASE_URL (or APP_DATABASE_URL) is required")?;
-    let activity_database_url = env::var("BOT_ACTIVITY_DATABASE_URL")
-        .or_else(|_| env::var("ACTIVITY_DATABASE_URL"))
-        .or_else(|_| env::var("SEQUOIA_BACKEND_DATABASE_URL"))
-        .unwrap_or_else(|_| database_url.clone());
+    let activity_database_url = first_non_blank_env([
+        env::var("BOT_ACTIVITY_DATABASE_URL"),
+        env::var("ACTIVITY_DATABASE_URL"),
+        env::var("SEQUOIA_BACKEND_DATABASE_URL"),
+    ])
+    .unwrap_or_else(|| database_url.clone());
 
     let db = PgPool::connect(&database_url)
         .await
@@ -569,6 +571,16 @@ fn legacy_mode_enabled() -> bool {
         .ok()
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes"))
         .unwrap_or(false)
+}
+
+fn first_non_blank_env(
+    values: impl IntoIterator<Item = Result<String, env::VarError>>,
+) -> Option<String> {
+    values
+        .into_iter()
+        .filter_map(Result::ok)
+        .map(|value| value.trim().to_owned())
+        .find(|value| !value.is_empty())
 }
 
 fn slash_option_string<'a>(command: &'a CommandInteraction, option_name: &str) -> Option<&'a str> {
@@ -5025,13 +5037,14 @@ mod tests {
         Day4ReviewLinkRow, PlayerStatsCommandRequest, PlayerStatsComponentRequest,
         PreviewAlertKind, PreviewCommandRequest, ReviewThreadCommandRequest, ReviewThreadTestTarget,
         build_player_stats_component_id, build_review_reference_text, command_access_allowed,
-        exact_name_candidates, normalized_name_candidates, parse_discord_user_id_like,
-        parse_player_stats_command, parse_player_stats_component_id, parse_preview_command,
-        parse_test_review_thread_command, resolve_recruit_since,
+        exact_name_candidates, first_non_blank_env, normalized_name_candidates,
+        parse_discord_user_id_like, parse_player_stats_command, parse_player_stats_component_id,
+        parse_preview_command, parse_test_review_thread_command, resolve_recruit_since,
     };
+    use crate::managed_profile::AccessPolicy;
     use chrono::TimeZone;
     use serenity::all::RoleId;
-    use crate::managed_profile::AccessPolicy;
+    use std::env::VarError;
 
     #[test]
     fn exact_name_candidates_prioritize_real_username_over_role_labels() {
@@ -5282,5 +5295,20 @@ mod tests {
             .unwrap()
             .unwrap_err();
         assert!(invalid_username.to_string().contains("invalid player stats button payload"));
+    }
+
+    #[test]
+    fn first_non_blank_env_skips_missing_and_blank_values() {
+        let resolved = first_non_blank_env([
+            Err(VarError::NotPresent),
+            Ok("".to_string()),
+            Ok("   ".to_string()),
+            Ok("postgres://user:pass@db:5432/sequoia_web".to_string()),
+        ]);
+
+        assert_eq!(
+            resolved,
+            Some("postgres://user:pass@db:5432/sequoia_web".to_string())
+        );
     }
 }
