@@ -14,6 +14,7 @@ pub struct TemplateContext {
     pub raids_since_join: String,
     pub current_wars: String,
     pub wars_since_join: String,
+    pub application_region: String,
     pub ping_role_mention: String,
 }
 
@@ -65,6 +66,7 @@ pub fn render_template(template: &str, context: &TemplateContext) -> String {
         ("{{raids_since_join}}", context.raids_since_join.as_str()),
         ("{{current_wars}}", context.current_wars.as_str()),
         ("{{wars_since_join}}", context.wars_since_join.as_str()),
+        ("{{application_region}}", context.application_region.as_str()),
         ("{{ping_role_mention}}", context.ping_role_mention.as_str()),
     ]
     .into_iter()
@@ -90,13 +92,14 @@ mod tests {
             recruit_name: "PlazmaVolt".to_string(),
             discord_user_mention: "<@123>".to_string(),
             elapsed_days: "4".to_string(),
+            application_region: "AS".to_string(),
             ..TemplateContext::default()
         };
         let rendered = render_template(
-            "Recruit {{recruit_name}} -> {{discord_user_mention}} @ {{elapsed_days}}",
+            "Recruit {{recruit_name}} -> {{discord_user_mention}} @ {{elapsed_days}} / {{application_region}}",
             &context,
         );
-        assert_eq!(rendered, "Recruit PlazmaVolt -> <@123> @ 4");
+        assert_eq!(rendered, "Recruit PlazmaVolt -> <@123> @ 4 / AS");
     }
 
     #[test]

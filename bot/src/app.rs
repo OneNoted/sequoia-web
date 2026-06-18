@@ -886,6 +886,7 @@ async fn handle_slash_preview_reminder(
         None,
         None,
         None,
+        None,
         preview_user_id,
         review_reference.unwrap_or(""),
     );
@@ -897,6 +898,7 @@ async fn handle_slash_preview_reminder(
         elapsed_days,
         preview_user_id,
         review_reference,
+        None,
         None,
         None,
         None,
@@ -1977,6 +1979,39 @@ async fn backend_graid_breakdown_available(db: &PgPool) -> bool {
     table_exists(db, "public.player_snapshot_guild_raids").await
 }
 
+async fn backend_application_schema_available(db: &PgPool) -> bool {
+    table_exists(db, "public.applications").await
+        && table_exists(db, "public.application_answers").await
+        && table_exists(db, "public.application_questions").await
+}
+
+async fn fetch_latest_application_region(
+    activity_db: &PgPool,
+    discord_user_id: i64,
+) -> Result<Option<String>> {
+    sqlx::query_scalar(
+        r#"
+        SELECT BTRIM(ans.answer)::text
+        FROM applications a
+        JOIN application_answers ans
+          ON ans.application_id = a.id
+        JOIN application_questions q
+          ON q.id = ans.question_id
+        WHERE a.applicant_id = $1
+          AND a.status != 'denied'
+          AND q.text_id IN ('g-region', 'v-region')
+          AND NULLIF(BTRIM(ans.answer), '') IS NOT NULL
+        ORDER BY COALESCE(a.joined_at, a.invited_at, a.submitted_at) DESC NULLS LAST,
+                 a.id DESC
+        LIMIT 1
+        "#,
+    )
+    .bind(discord_user_id)
+    .fetch_optional(activity_db)
+    .await
+    .map_err(Into::into)
+}
+
 async fn fetch_backend_raid_baseline(
     activity_db: &PgPool,
     username: &str,
@@ -2680,6 +2715,7 @@ struct RecruitAlertCandidate {
     recruit_since: chrono::DateTime<chrono::Utc>,
     wynn_username: Option<String>,
     discord_display_name: Option<String>,
+    application_region: Option<String>,
     raid_completions: Option<i64>,
     raid_since_join: Option<i64>,
     war_completions: Option<i64>,
@@ -3263,6 +3299,7 @@ fn build_rule_template_context(
     raid_since_join: Option<i64>,
     war_completions: Option<i64>,
     war_since_join: Option<i64>,
+    application_region: Option<&str>,
 ) -> TemplateContext {
     let joined_ts = cycle_started_at.timestamp();
     let ping_role_id = rule.ping_role_id.or(profile.subscription_role_id);
@@ -3279,6 +3316,7 @@ fn build_rule_template_context(
         raids_since_join: format_metric_value(raid_since_join),
         current_wars: format_metric_value(war_completions),
         wars_since_join: format_metric_value(war_since_join),
+        application_region: application_region.unwrap_or("").to_string(),
         ping_role_mention: ping_role_id
             .map(|role_id| format!("<@&{}>", role_id.get()))
             .unwrap_or_default(),
@@ -3297,6 +3335,7 @@ fn render_rule_message_body(
     raid_since_join: Option<i64>,
     war_completions: Option<i64>,
     war_since_join: Option<i64>,
+    application_region: Option<&str>,
 ) -> String {
     render_template(
         &rule.message_body_template,
@@ -3312,6 +3351,7 @@ fn render_rule_message_body(
             raid_since_join,
             war_completions,
             war_since_join,
+            application_region,
         ),
     )
     .trim()
@@ -3330,6 +3370,7 @@ fn render_thread_intro(
     raid_since_join: Option<i64>,
     war_completions: Option<i64>,
     war_since_join: Option<i64>,
+    application_region: Option<&str>,
 ) -> Option<String> {
     rule.thread_intro_template.as_ref().map(|template| {
         render_template(
@@ -3346,6 +3387,7 @@ fn render_thread_intro(
                 raid_since_join,
                 war_completions,
                 war_since_join,
+                application_region,
             ),
         )
         .trim()
@@ -3362,11 +3404,16 @@ fn build_rule_alert_embed(
     raid_since_join: Option<i64>,
     war_completions: Option<i64>,
     war_since_join: Option<i64>,
+    application_region: Option<&str>,
     discord_user_id: i64,
     review_reference: &str,
 ) -> CreateEmbed {
     let joined_ts = cycle_started_at.timestamp();
-    match rule.message_variant {
+    let region_value = application_region
+        .map(str::trim)
+        .filter(|region| !region.is_empty())
+        .map(|region| format!("`{region}`"));
+    let embed = match rule.message_variant {
         MessageVariant::Reminder => CreateEmbed::new()
             .title(format!("Recruit Reminder: {}", rule.display_name))
             .color(0xFEE75C)
@@ -3407,6 +3454,12 @@ fn build_rule_alert_embed(
             )
             .field("Discord User", format!("<@{discord_user_id}>"), true)
             .field("Review Thread", review_reference.to_string(), false),
+    };
+
+    if let Some(region_value) = region_value {
+        embed.field("Region", region_value, true)
+    } else {
+        embed
     }
 }
 
@@ -3551,6 +3604,7 @@ async fn handle_preview_alert_command(
         None,
         None,
         None,
+        None,
         preview_user_id,
         review_reference.unwrap_or(""),
     );
@@ -3562,6 +3616,7 @@ async fn handle_preview_alert_command(
         elapsed_days,
         preview_user_id,
         review_reference,
+        None,
         None,
         None,
         None,
@@ -4320,6 +4375,7 @@ async fn fetch_recruit_alert_candidates(
     .await?;
 
     let generated_at = chrono::Utc::now();
+    let application_schema_available = backend_application_schema_available(activity_db).await;
     let mut candidates = Vec::with_capacity(candidate_rows.len());
 
     for row in candidate_rows {
@@ -4328,11 +4384,27 @@ async fn fetch_recruit_alert_candidates(
             recruit_since: row.recruit_since,
             wynn_username: row.wynn_username,
             discord_display_name: row.discord_display_name,
+            application_region: None,
             raid_completions: None,
             raid_since_join: None,
             war_completions: None,
             war_since_join: None,
         };
+
+        if application_schema_available {
+            match fetch_latest_application_region(activity_db, candidate.discord_user_id).await {
+                Ok(region) => {
+                    candidate.application_region = region;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        "Failed to fetch application region for recruit user {}: {}",
+                        candidate.discord_user_id,
+                        err
+                    );
+                }
+            }
+        }
 
         if let Some(username) = candidate
             .wynn_username
@@ -4491,6 +4563,7 @@ async fn create_test_review_thread(
         candidate.raid_since_join,
         candidate.war_completions,
         candidate.war_since_join,
+        candidate.application_region.as_deref(),
         candidate.discord_user_id,
         "Manual test does not link to a prior review thread.",
     );
@@ -4506,6 +4579,7 @@ async fn create_test_review_thread(
         candidate.raid_since_join,
         candidate.war_completions,
         candidate.war_since_join,
+        candidate.application_region.as_deref(),
     );
     let mut outbound = CreateMessage::new().embed(embed);
     let prefixed_content = if content.is_empty() {
@@ -4542,6 +4616,7 @@ async fn create_test_review_thread(
         candidate.raid_since_join,
         candidate.war_completions,
         candidate.war_since_join,
+        candidate.application_region.as_deref(),
     );
 
     post_day4_review_thread_content(
@@ -4645,6 +4720,7 @@ async fn run_check_here_preview(
                 candidate.raid_since_join,
                 candidate.war_completions,
                 candidate.war_since_join,
+                candidate.application_region.as_deref(),
                 candidate.discord_user_id,
                 &review_reference,
             );
@@ -4661,6 +4737,7 @@ async fn run_check_here_preview(
                 candidate.raid_since_join,
                 candidate.war_completions,
                 candidate.war_since_join,
+                candidate.application_region.as_deref(),
             );
             let prefixed_content = if content.is_empty() {
                 "_Preview only: no DB write, no role ping._".to_string()
@@ -4927,6 +5004,7 @@ async fn maybe_send_rule_alert(
         candidate.raid_since_join,
         candidate.war_completions,
         candidate.war_since_join,
+        candidate.application_region.as_deref(),
         candidate.discord_user_id,
         &review_reference,
     );
@@ -4942,6 +5020,7 @@ async fn maybe_send_rule_alert(
         candidate.raid_since_join,
         candidate.war_completions,
         candidate.war_since_join,
+        candidate.application_region.as_deref(),
     );
 
     let mut outbound = CreateMessage::new().embed(embed);
@@ -4975,6 +5054,7 @@ async fn maybe_send_rule_alert(
                 candidate.raid_since_join,
                 candidate.war_completions,
                 candidate.war_since_join,
+                candidate.application_region.as_deref(),
             );
             if let Err(err) = post_day4_review_thread_content(
                 http,
