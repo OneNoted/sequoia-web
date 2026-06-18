@@ -552,7 +552,7 @@ pub async fn run() -> Result<()> {
 }
 
 async fn scheduler_tick(ctx: &DiscordContext, state: &MonitorState) -> Result<()> {
-    let profiles = state.refresh_profiles_and_commands(ctx).await?;
+    let profiles = state.reload_profiles().await?;
     let now = chrono::Utc::now();
 
     for profile in profiles.into_iter().filter(|profile| profile.enabled) {
