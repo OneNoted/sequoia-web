@@ -259,13 +259,20 @@ impl EventHandler for MonitorHandler {
             .runtime
             .remember_guilds(ready.guilds.into_iter().map(|guild_status| guild_status.id));
 
-        if let Err(e) = self.state.refresh_profiles_and_commands(&ctx).await {
-            tracing::error!("Failed to register slash commands: {e}");
-        }
-
         if self.tasks_started.swap(true, Ordering::SeqCst) {
             return;
         }
+
+        let state_for_command_sync = self.state.clone();
+        let ctx_for_command_sync = ctx.clone();
+        tokio::spawn(async move {
+            if let Err(e) = state_for_command_sync
+                .refresh_profiles_and_commands(&ctx_for_command_sync)
+                .await
+            {
+                tracing::error!("Failed to register slash commands: {e}");
+            }
+        });
 
         let state_for_scheduler = self.state.clone();
         let ctx_for_scheduler = ctx.clone();
